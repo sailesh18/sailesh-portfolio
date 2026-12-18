@@ -1,8 +1,8 @@
 # RAG Explainer
 
-An interactive Streamlit app that shows how the **retrieval half of RAG** works, with no database and no LLM.
+An interactive Streamlit app that shows how the **retrieval half of RAG** works, with no database. The **Chat** tab additionally talks to a real LLM through Databricks AI Gateway.
 
-**Document → Chunks → Embeddings → Retrieve (Keyword / Semantic / Hybrid-RRF)**
+**Document → Chunks → Embeddings → Retrieve (Keyword / Semantic / Hybrid-RRF) → Chat**
 
 You pick a document, choose how it is chunked and embedded, ask a question, and the app shows which chunks were retrieved and exactly why: scores, ranks, a worked RRF example and a rank-journey chart.
 
@@ -44,11 +44,7 @@ Opens at http://localhost:8501.
 
 > **Run it from inside the project folder.** The self-hosted fonts are served from `./static` through Streamlit static serving, which is switched on by `.streamlit/config.toml`. Run from elsewhere and the fonts fall back to system fonts (everything else still works).
 
-Optional neural embeddings (about 90 MB model download on first use):
-
-```bash
-pip install sentence-transformers
-```
+Embeddings call **model services in Unity Catalog via Databricks AI Gateway** (see `rag/embeddings.py`, `MODELS`); the Chat tab calls a chat model service the same way (see `rag/llm.py`, `CHAT_MODELS`). The identity running the app needs EXECUTE on those services.
 
 ---
 
@@ -72,6 +68,7 @@ Find your task, then follow the linked recipe.
 | Support another **upload file type** (docx, html…) | `app.py`, `rag/utils.py` | [8.12](#812-support-another-upload-file-type) |
 | Change the **sample document** or the suggestion chips | `sample_text.txt`, `app.py` (`SUGGESTIONS`) | [8.13](#813-change-the-sample-document-or-suggestion-chips) |
 | Change **defaults** (chunk size, top-k, backend…) | `app.py` (`DEFAULTS`) | [8.4](#84-add-a-sidebar-control) |
+| Change the **chat LLM** or add one | `rag/llm.py` (`CHAT_MODELS`), `app.py` (Chat tab + sidebar group) | — |
 | Add **export / download** of results | `app.py` (Ask & Retrieve tab) | [8.14](#814-add-a-download-button-for-results) |
 | Tune **BM25** (`k1`, `b`) or the **stop-word list** | `rag/keyword_search.py`, `rag/utils.py` | [5.3](#53-keyword_searchpy-bm25) |
 | Change **animations** (speed, easing, on/off) | `ui/theme.py` (keyframes in `BASE_CSS`, `GLOBAL_CSS`) and per-component CSS in `ui/views.py` | [9.4](#94-animation-conventions) |
@@ -92,7 +89,8 @@ rag_explainer/
 ├── rag/                       PURE retrieval logic. No Streamlit imports. Unit-testable on its own.
 │   ├── __init__.py            Exports chunk_text, KeywordSearch, SemanticSearch, HybridSearch
 │   ├── chunking.py            Step 1: sliding-window chunker
-│   ├── embeddings.py          Step 2: text -> vectors (LSA / TF-IDF / neural) + get_embedder()
+│   ├── embeddings.py          Step 2: text -> vectors via Databricks AI Gateway model services + get_embedder()
+│   ├── llm.py                 Chat: Unity Gateway chat completions (CHAT_MODELS + ChatClient)
 │   ├── keyword_search.py      BM25 written from scratch
 │   ├── semantic_search.py     Cosine similarity over the embedding matrix
 │   ├── hybrid_search.py       Reciprocal Rank Fusion of keyword + semantic
@@ -131,18 +129,20 @@ app.py (top to bottom, every rerun)
 ├─ 5. helpers: reset_settings(), sget(), group(), sidebar_footer()
 ├─ 6. inject_sidebar_state({…}) -> the little "400 / 80" pills + group icons (CSS generated from session_state)
 ├─ 7. views.topbar()           -> animated header
-├─ 8. with st.sidebar: four collapsible groups of widgets
+├─ 8. with st.sidebar: five collapsible groups of widgets
 │        └─ early exits (no text / no chunks / index error) draw sidebar_footer() then st.stop()
 ├─ 9. chunks = chunk_text(text, chunk_size, overlap)
 ├─10. keyword, semantic = build_indexes(...)        <- @st.cache_resource (rebuilt only when text/backend change)
 │     hybrid = HybridSearch(keyword, semantic, k=rrf_k)
 ├─11. sidebar_footer("Index ready", …)
 ├─12. views.pipeline(...)      -> the Document → Chunks → Embeddings → Retrieve strip
-└─13. st.tabs: Chunks | Embeddings | Ask & Retrieve
+└─13. st.tabs: Chunks | Embeddings | Ask & Retrieve | Chat | The Math
           ├─ Chunks:   views.chunks_view(...)
           ├─ Embeddings: views.embeddings_view(...)
-          └─ Ask & Retrieve: text_input + suggestion buttons
-                 └─ if query: hybrid.search(query) -> views.results_view(...)   else views.ask_prompt()
+          ├─ Ask & Retrieve: text_input + suggestion buttons
+          │      └─ if query: hybrid.search(query) -> views.results_view(...)   else views.ask_prompt()
+          └─ Chat: st.chat_input; on send: hybrid.search(prompt) top-k -> context block
+                 -> ChatClient.stream(...) (rag/llm.py) -> views.chat_context(...) shows the chunks fed to the LLM
 ```
 
 ### Data flow in one picture

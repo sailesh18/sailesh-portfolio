@@ -3,7 +3,6 @@ pypdf
 numpy
 pandas
 pillow
-scikit-learn
 pysbd
-# Optional (large download, real neural embeddings):
-# sentence-transformers
+databricks-sdk
+requests

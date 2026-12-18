@@ -1,17 +1,24 @@
 """EMBEDDINGS - turn text into vectors.
 
-Backends (all return L2-normalised vectors, so cosine similarity = dot product):
-
-  * lsa       (default) : TF-IDF + truncated SVD (Latent Semantic Analysis). Dense vectors
-                          learned from YOUR document; words that appear in similar contexts
-                          land close together. Needs only scikit-learn. No downloads.
-  * tfidf               : sparse word-count style vectors. Purely lexical.
-  * neural   (optional) : sentence-transformers. Real pretrained embeddings. Needs
-                          `pip install sentence-transformers` and a one-time model download.
+Backends are Databricks AI Gateway embedding model services in Unity Catalog
+(`system.ai.*`). Authentication is handled by `databricks-sdk` using the Databricks
+App's own service principal - no API keys, no local model downloads. All vectors
+are L2-normalised here, so cosine similarity = dot product.
 """
 import numpy as np
+import requests
+from databricks.sdk import WorkspaceClient
 
-_MODEL_CACHE = {}
+# key -> fully qualified Unity Catalog model service
+def _default_spec(name):
+    return {"service": name, "label": name, "short": name[:8].upper()}
+
+
+MODELS = {
+    "qwen3-embedding": {"service": "workspace.default.databricks-qwen3-embedding-0-6b", "label": "Qwen3 Embedding (0.6B)", "short": "Qwen"},
+}
+
+_BATCH = 32          # texts per embeddings request
 
 
 def _norm(m):
@@ -19,66 +26,36 @@ def _norm(m):
     return m / np.where(n == 0, 1, n)
 
 
-class TfidfEmbedder:
-    name = "TF-IDF (sparse, lexical)"
+class DatabricksEmbedder:
+    """Calls the Unity Gateway MLflow embeddings API (/ai-gateway/mlflow/v1/embeddings)."""
+
+    def __init__(self, model_key):
+        spec = MODELS.get(model_key, _default_spec(model_key))
+        self.service = spec["service"]
+        self.name = f"Databricks: {self.service}"
+        self._w = WorkspaceClient()   # Apps runtime provides host + OAuth client credentials
+
+    def _embed(self, texts):
+        out = []
+        for i in range(0, len(texts), _BATCH):
+            batch = list(texts[i:i + _BATCH])
+            resp = requests.post(
+                f"{self._w.config.host.rstrip('/')}/ai-gateway/mlflow/v1/embeddings",
+                headers={**self._w.config.authenticate(), "Content-Type": "application/json"},
+                json={"model": self.service, "input": batch},
+                timeout=120,
+            )
+            resp.raise_for_status()
+            out.extend(d["embedding"] for d in resp.json()["data"])
+        return _norm(np.asarray(out, dtype=float))
 
     def fit_transform(self, texts):
-        from sklearn.feature_extraction.text import TfidfVectorizer
-
-        self.vec = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
-        return _norm(self.vec.fit_transform(texts).toarray())
+        return self._embed(texts)
 
     def transform_query(self, query):
-        return _norm(self.vec.transform([query]).toarray())[0]
+        return self._embed([query])[0]
 
 
-class LsaEmbedder:
-    """TF-IDF -> SVD. The SVD compresses word counts into a few 'topic' dimensions."""
-
-    def __init__(self, dims=100):
-        self.dims = dims
-
-    @property
-    def name(self):
-        return f"LSA (TF-IDF + SVD, {self.k} dims)"
-
-    def fit_transform(self, texts):
-        from sklearn.decomposition import TruncatedSVD
-        from sklearn.feature_extraction.text import TfidfVectorizer
-
-        self.vec = TfidfVectorizer(stop_words="english", sublinear_tf=True)
-        tfidf = self.vec.fit_transform(texts)
-        # cannot have more dimensions than chunks or vocabulary words
-        self.k = max(1, min(self.dims, tfidf.shape[0] - 1, tfidf.shape[1] - 1))
-        self.svd = TruncatedSVD(n_components=self.k, random_state=42)
-        return _norm(self.svd.fit_transform(tfidf))
-
-    def transform_query(self, query):
-        return _norm(self.svd.transform(self.vec.transform([query])))[0]
-
-
-class SentenceTransformerEmbedder:
-    def __init__(self, model_name="all-MiniLM-L6-v2"):
-        from sentence_transformers import SentenceTransformer
-
-        if model_name not in _MODEL_CACHE:
-            _MODEL_CACHE[model_name] = SentenceTransformer(model_name)
-        self.model = _MODEL_CACHE[model_name]
-        self.name = f"Neural: {model_name}"
-
-    def fit_transform(self, texts):
-        return np.asarray(self.model.encode(texts, normalize_embeddings=True, show_progress_bar=False))
-
-    def transform_query(self, query):
-        return np.asarray(self.model.encode([query], normalize_embeddings=True)[0])
-
-
-def get_embedder(backend="lsa", model_name="all-MiniLM-L6-v2"):
-    if backend == "neural":
-        try:
-            return SentenceTransformerEmbedder(model_name)
-        except Exception as e:  # not installed / no internet
-            print(f"[embeddings] neural backend unavailable, using LSA: {e}")
-    if backend == "tfidf":
-        return TfidfEmbedder()
-    return LsaEmbedder()
+def get_embedder(backend="qwen3-embedding", model_name=None):
+    """`backend` (or `model_name`) is a key of MODELS or a full system.ai.<model> name."""
+    return DatabricksEmbedder(model_name or backend)

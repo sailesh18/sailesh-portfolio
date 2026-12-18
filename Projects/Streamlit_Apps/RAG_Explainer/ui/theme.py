@@ -157,6 +157,7 @@ header[data-testid="stHeader"]{ background:transparent; }
 [role="tablist"] > [role="tab"]:nth-child(2){ --i:__ICON2__; }
 [role="tablist"] > [role="tab"]:nth-child(3){ --i:__ICON3__; }
 [role="tablist"] > [role="tab"]:nth-child(4){ --i:__ICON4__; }
+[role="tablist"] > [role="tab"]:nth-child(5){ --i:__ICON5__; }
 .react-aria-SelectionIndicator{ position:absolute !important; inset:0 !important; width:auto !important; height:auto !important; z-index:-1 !important; background:#fff !important;
   border-radius:10px !important; border:0 !important; box-shadow:0 1px 2px rgba(20,27,52,.08), 0 6px 14px -6px rgba(20,27,52,.25); animation:pop .35s var(--spring); }
 [data-baseweb="tab-highlight"]{ top:4px !important; bottom:4px !important; height:auto !important; background:#fff !important; border-radius:10px !important;
@@ -169,6 +170,17 @@ header[data-testid="stHeader"]{ background:transparent; }
 
 [data-testid="stAlert"]{ border-radius:14px; animation:ragIn .5s var(--ease) both; }
 [data-testid="stCaptionContainer"]{ color:var(--muted); }
+
+/* chat: messages and input restyled to match the app surfaces */
+[data-testid="stChatMessage"]{ background:#fff; border:1px solid var(--line); border-radius:16px; padding:6px 4px; box-shadow:var(--sh); animation:ragIn .5s var(--ease) both; }
+[data-testid="stChatMessage"][aria-label="assistant"]{ background:linear-gradient(180deg,#fff, #f7f8fc); }
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p{ line-height:1.65; }
+[data-testid="stChatInput"]{ background:#fff; border:1px solid var(--line2); border-radius:16px; box-shadow:var(--sh); transition:border-color .25s, box-shadow .3s; }
+[data-testid="stChatInput"]:focus-within{ border-color:var(--ink2); box-shadow:0 0 0 4px rgba(43,58,143,.13); }
+[data-testid="stChatInput"] textarea{ font-family:var(--ui); font-size:1rem; }
+[data-testid="stChatInput"] button{ background:var(--ink); border-radius:12px; transition:transform .3s var(--spring), background .25s; }
+[data-testid="stChatInput"] button:hover{ transform:scale(1.1); background:var(--ink2); }
+[data-testid="stChatInput"] button[disabled]{ background:var(--line2); transform:none; }
 
 /* parent-page FX (created by inject_parent_fx) */
 #rag-progress{ position:fixed; top:0; left:0; height:3px; width:100%; z-index:99999; transform-origin:0 50%; transform:scaleX(0);
@@ -183,7 +195,7 @@ header[data-testid="stHeader"]{ background:transparent; }
   *{ animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
   #rag-glow{ display:none; }
 }
-""".replace("__ICON1__", mask_url("scissors")).replace("__ICON2__", mask_url("network")).replace("__ICON3__", mask_url("scan-search")).replace("__ICON4__", mask_url("workflow"))
+""".replace("__ICON1__", mask_url("scissors")).replace("__ICON2__", mask_url("network")).replace("__ICON3__", mask_url("scan-search")).replace("__ICON4__", mask_url("bot")).replace("__ICON5__", mask_url("workflow"))
 
 # ----------------------------------------------------------------------------- iframe base
 BASE_CSS = TOKENS + """
@@ -356,7 +368,7 @@ def inject_parent_fx():
     _embed(f"<script>{_PARENT_FX}</script>", 0)
 
 
-_GROUP_ICONS = {"doc": "file-text", "chunk": "scissors", "embed": "network", "retr": "scan-search"}
+_GROUP_ICONS = {"doc": "file-text", "chunk": "scissors", "embed": "network", "retr": "scan-search", "chat": "bot"}
 _ICON_CSS = "".join(
     f'.st-key-grp_{k} [data-testid="stExpander"] summary::before{{background-image:{bg_url(v, "#5b6585")};}}'
     f'.st-key-grp_{k} [data-testid="stExpander"] details[open] > summary::before{{background-image:{bg_url(v, "#ffffff")};}}'

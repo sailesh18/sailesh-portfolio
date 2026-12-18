@@ -1,6 +1,6 @@
 """
-RAG Retrieval Explainer (no DB, no LLM)
-Document -> Chunks -> Embeddings -> Retrieve (Keyword / Semantic / Hybrid RRF)
+RAG Retrieval Explainer (no DB; the Chat tab talks to a Databricks-hosted LLM)
+Document -> Chunks -> Embeddings -> Retrieve (Keyword / Semantic / Hybrid RRF) -> Chat
 
 Run:  streamlit run app.py
 
@@ -11,10 +11,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
+import requests
 import streamlit as st
 from PIL import Image
 
 from rag import HybridSearch, KeywordSearch, SemanticSearch, chunk_text, METHODS
+from rag.embeddings import MODELS
+from rag.llm import CHAT_MODELS, ChatClient
 from rag.utils import highlight_html, ranks_from_scores, read_pdf
 from ui import views
 from ui.theme import inject_global_css, inject_parent_fx, inject_sidebar_state
@@ -29,8 +32,9 @@ except Exception:  # older Streamlit without st.logo
 SAMPLE = (ROOT / "sample_text.txt").read_text(encoding="utf-8")
 SUGGESTIONS = ["Why repeat text between pieces?", "What is BM25?", "How does RRF merge rankings?", "What is HNSW?"]
 DEFAULTS = {"src": "Sample text", "chunk_method": "fixed", "chunk_size": 400, "overlap": 80,
-            "sent_overlap": 1, "break_pct": 20, "backend": "lsa",
-            "mode": "Keyword (BM25)", "top_k": 3, "rrf_k": 60, "query": ""}
+            "sent_overlap": 1, "break_pct": 20, "backend": "qwen3-embedding",
+            "mode": "Keyword (BM25)", "top_k": 3, "rrf_k": 60, "query": "",
+            "chat_model": "llama-3-3-70b", "chat_custom": "", "ctx_k": 4, "grounded": False}
 CHUNK_SHORT = {"fixed": "Fixed", "sentence": "Sent", "paragraph": "Para", "recursive": "Recur", "semantic": "Sem"}
 PILL_MODE = {"Keyword": "BM25", "Semantic": "Cosine", "Hybrid": "RRF"}
 LOCAL_DEFAULT = ("overlap", "sent_overlap", "break_pct")   # conditional sliders: default comes from value=, not session_state
@@ -85,8 +89,9 @@ _ov = min(int(sget("overlap")), _cs // 2)
 inject_sidebar_state({
     "doc": SRC_SHORT.get(sget("src"), "Sample"),
     "chunk": f"{CHUNK_SHORT.get(str(sget('chunk_method')), 'Fixed')} · {_cs}",
-    "embed": str(sget("backend")).upper(),
+    "embed": MODELS.get(sget("backend"), {}).get("short", "AI"),
     "retr": f"{PILL_MODE.get(str(sget('mode')).split()[0], '')} · {int(sget('top_k'))}",
+    "chat": (sget("chat_custom") or "").strip().split(".")[-1][:24] or CHAT_MODELS.get(sget("chat_model"), {}).get("short", "AI"),
 })
 
 views.topbar()
@@ -128,21 +133,17 @@ with st.sidebar:
                                   step=5, key="break_pct",
                                   help="Higher = more, smaller chunks. A new chunk starts where two neighbouring "
                                        "sentences are least similar (a topic shift).")
-            st.caption("Uses the embedding backend chosen in the Embeddings group. Neural gives the best topic detection.")
+            st.caption("Uses the model chosen in the Embeddings group (served by Databricks AI Gateway).")
         elif chunk_method == "paragraph":
             st.caption("One paragraph per chunk. Paragraphs longer than the max size are split by sentences.")
 
     with group("embed", "Embeddings", expanded=False):
         backend = st.selectbox(
-            "Backend", ["lsa", "tfidf", "neural"], key="backend",
-            format_func={"lsa": "LSA (dense, default)",
-                         "tfidf": "TF-IDF (sparse, lexical)",
-                         "neural": "Neural (sentence-transformers)"}.get,
+            "Model", list(MODELS), key="backend",
+            format_func=lambda k: f"{MODELS[k]['label']} · {MODELS[k]['service']}",
         )
-        model_name = "all-MiniLM-L6-v2"
-        if backend == "neural":
-            st.caption("Requires `pip install sentence-transformers`.")
-            model_name = st.selectbox("Model", ["all-MiniLM-L6-v2", "BAAI/bge-small-en-v1.5", "all-mpnet-base-v2"], key="model")
+        model_name = None
+        st.caption("Embedding model services are served by Databricks AI Gateway in Unity Catalog.")
 
     with group("retr", "Retrieval"):
         mode = st.radio("Method", ["Keyword (BM25)", "Semantic (cosine)", "Hybrid (RRF)"], key="mode")
@@ -150,6 +151,16 @@ with st.sidebar:
         rrf_k = 60
         if mode.startswith("Hybrid"):
             rrf_k = st.slider("RRF constant k", 1, 100, key="rrf_k", help="Higher k flattens the influence of top ranks.")
+
+    with group("chat", "Chat", expanded=False):
+        chat_model = st.selectbox("Chat model", list(CHAT_MODELS), key="chat_model",
+                                  format_func=lambda k: f"{CHAT_MODELS[k]['label']} · {CHAT_MODELS[k]['service']}")
+        chat_custom = st.text_input("Custom model service (overrides)", key="chat_custom",
+                                    placeholder="workspace.default.databricks-llama-70b",
+                                    help="Full Unity Gateway model-service name, e.g. one you served yourself and granted the app access to.")
+        ctx_k = st.slider("Context chunks sent to the LLM", 1, 10, key="ctx_k")
+        grounded = st.checkbox("Answer only from the document", key="grounded")
+        st.caption("Chat runs through Databricks AI Gateway. The top chunks are pasted into every prompt and shown under each reply.")
 
 if not text.strip():
     sidebar_footer("Waiting for a document", "Choose a source above", ready=False)
@@ -192,7 +203,7 @@ except Exception as e:  # e.g. neural backend not installed / offline
     st.error(f"Could not build the {backend} index: {e}. Try another embedding backend or a longer document.")
     st.stop()
 hybrid = HybridSearch(keyword, semantic, k=rrf_k)
-sidebar_footer("Index ready", f"{len(chunks)} chunks · {semantic.matrix.shape[1]} dims · {str(backend).upper()}")
+sidebar_footer("Index ready", f"{len(chunks)} chunks · {semantic.matrix.shape[1]} dims · {MODELS.get(backend, {}).get('service', str(backend))}")
 
 
 def overlap_len(i: int) -> int:
@@ -205,7 +216,7 @@ def overlap_len(i: int) -> int:
 
 views.pipeline(len(text), len(chunks), semantic.matrix.shape[1], semantic.backend_name, mode, top_k)
 
-tab1, tab2, tab3, tab4 = st.tabs(["Chunks", "Embeddings", "Ask & Retrieve", "The Math"])
+tab1, tab2, tab3, tab_chat, tab4 = st.tabs(["Chunks", "Embeddings", "Ask & Retrieve", "Chat", "The Math"])
 
 # ------------------------------------------------------------------ tab 1
 with tab1:
@@ -249,7 +260,71 @@ with tab3:
             n_chunks=len(chunks), previews=[t[:90] + "..." for t in texts],
         )
 
-# ------------------------------------------------------------------ tab 4
+# ------------------------------------------------------------------ tab 4: chat with the document
+with tab_chat:
+
+    @st.cache_resource(show_spinner=False)
+    def get_chat_client(model_key):
+        return ChatClient(model_key)
+
+    history = st.session_state.setdefault("chat_history", [])
+    for turn in history:
+        with st.chat_message(turn["role"]):
+            st.markdown(turn["content"])
+            if turn.get("ctx"):
+                views.chat_context(turn["ctx"], turn["model_label"])
+
+    if prompt := st.chat_input("Chat about the document (or anything)..."):
+        with st.chat_message("user"):
+            st.markdown(prompt)
+
+        # the chunks that will be pasted into the prompt: top hybrid (RRF) hits, same ranking as Ask & Retrieve
+        res_c = hybrid.search(prompt)
+        order_c = np.argsort(-res_c["rrf"])[:ctx_k]
+        entries = [{
+            "rank": r + 1, "id": int(i), "score": f"{float(res_c['rrf'][i]):.3f}",
+            "preview": texts[int(i)][:110] + ("..." if len(texts[int(i)]) > 110 else ""),
+            "text": texts[int(i)],
+        } for r, i in enumerate(order_c)]
+        context_block = "\n\n".join(f"[Chunk {e['id']} | RRF {e['score']}]\n{e['text']}" for e in entries)
+
+        system = ("You are a retrieval-augmented assistant demo. Below are the chunks of the user's document that a "
+                  "hybrid BM25 + vector ranking picked for the latest question. If the question relates to them, answer "
+                  "from those chunks and cite them like [Chunk 2]. If it is unrelated to the document, just answer normally. "
+                  "Keep answers concise.")
+        if grounded:
+            system += (" Answer ONLY from the chunks; if they do not contain the answer, say you cannot find it in the "
+                       "document. Never use outside knowledge.")
+        messages = [{"role": "system", "content": system + "\n\n=== DOCUMENT CHUNKS ===\n" + context_block}]
+        messages += [{"role": t["role"], "content": t["content"]} for t in history[-6:]]
+        messages.append({"role": "user", "content": prompt})
+
+        try:
+            client = get_chat_client((chat_custom or "").strip() or chat_model)
+            with st.chat_message("assistant"):
+                answer = ""
+                with st.spinner("Thinking... (large models can take ~30s for the first token)"):
+                    box = st.empty()
+                    for delta in client.stream(messages):
+                        answer += delta
+                        box.markdown(answer + " ▌")
+                    box.markdown(answer or "*(the model returned an empty answer — try again or pick another chat model)*")
+            if answer:
+                history.append({"role": "user", "content": prompt})
+                history.append({"role": "assistant", "content": answer, "ctx": entries, "model_label": client.name})
+                st.rerun()
+        except requests.HTTPError as e:
+            code = getattr(e.response, "status_code", "?")
+            if str(code) == "403":
+                st.error("The app identity cannot call this model service. Serve your own chat model in Unity Gateway "
+                         "(like the embedding model) and grant 'app-351qmn rag-explainer' EXECUTE on it, then put its full "
+                         "name under 'Custom model service' in the sidebar Chat group.")
+            else:
+                st.error(f"Chat request failed (HTTP {code}): {e}")
+        except Exception as e:
+            st.error(f"Chat failed: {e}")
+
+# ------------------------------------------------------------------ tab 5
 with tab4:
     if not query:
         st.caption("Ask a question in the Ask & Retrieve tab, then come back to see exactly how every score was computed.")

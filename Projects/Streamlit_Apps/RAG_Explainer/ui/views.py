@@ -996,3 +996,39 @@ def ask_prompt():
       <i class="blip" style="left:46px;top:18px"></i><i class="blip" style="left:20px;top:46px;animation-delay:.8s"></i><i class="blip" style="left:52px;top:54px;animation-delay:1.5s"></i></div>
       <div><h3>Ask a question about your document</h3><p>Type a question above or pick a suggestion. You will see which chunks each method retrieves, how each one scored, and how RRF fuses the two rankings.</p></div></div>"""
     render(body, height=130, css=css)
+
+
+# =============================================================================== chat: the chunks fed to the LLM
+def chat_context(entries, model_label):
+    """entries: [{rank, id, score, preview, text}] - the retrieval chunks that were pasted into the LLM prompt.
+    Each card shows its RRF rank and score; open it to read the exact text the model saw."""
+    css = """
+    .ctx{ padding:16px 20px 12px; }
+    .hd{ display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+    .hd .i{ width:30px; height:30px; flex:none; border-radius:9px; display:grid; place-items:center; color:var(--hyb-ink); background:color-mix(in srgb, var(--hyb) 13%, #fff); }
+    .hd h4{ font-size:14px; font-weight:800; } .hd small{ color:var(--muted); font-size:12px; font-weight:600; }
+    .cd{ border:1px solid var(--line); border-radius:12px; background:#fff; margin-bottom:7px; overflow:hidden; animation:rise .5s var(--ease) backwards; }
+    .cd > summary{ list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; padding:9px 13px; user-select:none; transition:background .2s; }
+    .cd > summary::-webkit-details-marker{ display:none; } .cd > summary:hover{ background:var(--surface2); }
+    .rk{ flex:none; min-width:70px; text-align:center; font:800 11px var(--ui); padding:4px 8px; border-radius:999px; background:color-mix(in srgb, var(--hyb) 14%, #fff); color:var(--hyb-ink); }
+    .pv{ flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12.5px; color:var(--text); }
+    .sc{ flex:none; font:700 11.5px var(--ui); color:var(--muted); font-variant-numeric:tabular-nums; }
+    .ar{ flex:none; width:8px; height:8px; border-right:2px solid var(--muted); border-bottom:2px solid var(--muted); transform:rotate(45deg) translate(-1px,-1px); transition:transform .3s var(--spring); }
+    .cd[open] > summary .ar{ transform:rotate(225deg) translate(-2px,-2px); }
+    .cd[open] > summary{ background:var(--surface2); }
+    .tx{ padding:2px 15px 12px; font-family:var(--read); font-size:13.5px; line-height:1.6; color:#1d2440; white-space:pre-wrap; }
+    """
+    body = [
+        '<div class="ctx surf">',
+        f'<div class="hd"><span class="i">{icon("layers", 16)}</span>'
+        f'<h4>Chunks fed to the LLM</h4><small>{len(entries)} pieces · {H.escape(model_label)}</small></div>',
+    ]
+    for e in entries:
+        body.append(
+            f'<details class="cd" style="animation-delay:{e["rank"] * 90}ms">'
+            f'<summary><span class="rk">Chunk {e["id"]}</span><span class="pv">{H.escape(e["preview"])}</span>'
+            f'<span class="sc">{e["score"]}</span><span class="ar"></span></summary>'
+            f'<div class="tx">{H.escape(e["text"])}</div></details>'
+        )
+    body.append("</div>")
+    render("".join(body), height=120, css=css)
