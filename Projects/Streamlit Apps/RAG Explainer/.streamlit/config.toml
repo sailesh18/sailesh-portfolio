@@ -1,0 +1,13 @@
+[theme]
+base = "light"
+primaryColor = "#1d2a6d"
+backgroundColor = "#f2f4f9"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#141b34"
+
+[server]
+# serves ./static (self-hosted fonts) at /app/static/...
+enableStaticServing = true
+
+[client]
+toolbarMode = "minimal"

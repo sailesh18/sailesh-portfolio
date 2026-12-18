@@ -1,0 +1,11 @@
+Retrieval-Augmented Generation (RAG) combines a retriever with a generator. The retriever finds passages relevant to a question, and the generator uses those passages as context to write an answer.
+
+Chunking splits a long document into smaller pieces. Chunk size controls how much text each piece holds. Overlap repeats the end of one chunk at the start of the next so that sentences cut at a boundary are not lost.
+
+Embeddings turn text into vectors of numbers. Texts with similar meaning end up close together in vector space. Semantic search compares the query vector to each chunk vector using cosine similarity.
+
+Keyword search such as BM25 scores chunks by exact term matches. It rewards rare words and penalises very long chunks. It works well for names, codes and acronyms but misses synonyms.
+
+Hybrid search runs keyword and semantic search together. Reciprocal Rank Fusion (RRF) merges the two ranked lists by summing 1 divided by (k plus rank) for every list a chunk appears in. A chunk ranked high by both retrievers wins.
+
+Vector databases store embeddings and use approximate nearest neighbour indexes such as HNSW or IVF to search millions of vectors quickly. For small demos, a NumPy matrix and a dot product are enough.

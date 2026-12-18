@@ -1,0 +1,9 @@
+streamlit>=1.33
+pypdf
+numpy
+pandas
+pillow
+scikit-learn
+pysbd
+# Optional (large download, real neural embeddings):
+# sentence-transformers
