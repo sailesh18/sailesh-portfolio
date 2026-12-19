@@ -78,6 +78,7 @@ header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visi
 [data-testid="stSidebarUserContent"]{ padding:0 14px 0 !important; }
 [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"]{ min-height:calc(100vh - 92px); gap:.15rem; }
 .sb-label{ font-size:12px; font-weight:700; color:var(--muted); padding:2px 10px 8px; letter-spacing:.06em; text-transform:uppercase; }
+.sb-updated{ font-size:11px; color:var(--muted); text-align:center; padding:2px 0 6px; opacity:.85; }
 
 /* custom animated sidebar toggle (replaces Streamlit's default chevrons) */
 [data-testid="stSidebarHeader"] button, [data-testid="collapsedControl"]{

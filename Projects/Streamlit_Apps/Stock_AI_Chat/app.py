@@ -287,8 +287,15 @@ with st.sidebar:
     with st.container(key="sb_footer"):
         with st.container(key="sb_refresh"):
             if st.button("Refresh live data", use_container_width=True):
-                st.cache_data.clear()
+                with st.spinner("Refreshing live data from Angel One…"):
+                    st.cache_data.clear()
+                    load_holdings()   # force a fresh Angel One fetch right now
+                st.session_state["last_refresh"] = dt.datetime.now(
+                    zoneinfo.ZoneInfo("Asia/Kolkata")).strftime("%H:%M:%S IST")
                 st.rerun()
+        stamp = st.session_state.get("last_refresh")
+        if stamp:
+            st.markdown(f'<div class="sb-updated">Updated {stamp}</div>', unsafe_allow_html=True)
 
     pill_model = "custom service" if st.session_state["custom_model"].strip() else st.session_state["model"]
     inject_sidebar_state({
