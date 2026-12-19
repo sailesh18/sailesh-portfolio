@@ -283,16 +283,8 @@ with st.sidebar:
                 st.session_state["pending"] = quick["prompt"]
                 st.rerun()
 
-    # status footer pinned to the bottom
+    # footer pinned to the bottom
     with st.container(key="sb_footer"):
-        state = "Angel One · connected" if broker_ok else "Angel One · offline"
-        status_cls = "" if broker_ok else " idle"
-        detail = (f"{totals['n']} holdings · NSE {'open' if mkt else 'closed'}"
-                  if broker_ok else "retry via the button below")
-        st.markdown(
-            f'<div class="sb-status{status_cls}"><span class="dot"></span>'
-            f"<div><b>{state}</b><small>{detail}</small></div></div>",
-            unsafe_allow_html=True)
         with st.container(key="sb_refresh"):
             if st.button("Refresh live data", use_container_width=True):
                 st.cache_data.clear()

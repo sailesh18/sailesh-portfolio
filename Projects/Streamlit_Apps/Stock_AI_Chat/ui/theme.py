@@ -73,11 +73,11 @@ header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visi
 /* ---------------------------------------------------------- sidebar geometry */
 [data-testid="stSidebar"]{ background:#fbfcfe; border-right:1px solid var(--line); }
 [data-testid="stSidebar"][aria-expanded="true"]{ width:296px !important; min-width:296px !important; max-width:296px !important; }
-[data-testid="stSidebarHeader"]{ padding:10px 10px 6px 14px !important; align-items:center; margin-bottom:0; }
-[data-testid="stSidebarContent"]{ padding-left:0 !important; padding-right:0 !important; }
-[data-testid="stSidebarUserContent"]{ padding:4px 14px 0 !important; }
+[data-testid="stSidebarHeader"]{ padding:6px 10px 2px 12px !important; min-height:0 !important; align-items:center; margin-bottom:0; }
+[data-testid="stSidebarContent"]{ padding:0 !important; }
+[data-testid="stSidebarUserContent"]{ padding:0 14px 0 !important; }
 [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"]{ min-height:calc(100vh - 92px); gap:.15rem; }
-.sb-label{ font-size:12px; font-weight:700; color:var(--muted); padding:6px 10px 10px; letter-spacing:.06em; text-transform:uppercase; }
+.sb-label{ font-size:12px; font-weight:700; color:var(--muted); padding:2px 10px 8px; letter-spacing:.06em; text-transform:uppercase; }
 
 /* custom animated sidebar toggle (replaces Streamlit's default chevrons) */
 [data-testid="stSidebarHeader"] button, [data-testid="collapsedControl"]{
