@@ -1,0 +1,10 @@
+streamlit>=1.33
+pandas
+requests
+databricks-sdk
+smartapi-python
+pyotp
+logzero
+websocket-client
+pycryptodome
+python-dateutil

@@ -1,0 +1,375 @@
+"""Theme + shared plumbing for Stock AI Chat (light modern fintech).
+
+Three layers (same architecture that ships reliably on Databricks Apps):
+  1. GLOBAL_CSS   -> injected with st.markdown; restyles native Streamlit widgets.
+  2. render()     -> wraps HTML in a self-contained iframe via components.html,
+                      sharing BASE_CSS (tokens, keyframes) and BASE_JS (auto-fit,
+                      count-up, tilt, ripple) so every surface feels like one system.
+  3. inject_parent_fx() -> zero-height component whose JS decorates the parent page
+                      (scroll progress, cursor glow, click ripples).
+
+Colour carries meaning: green = gains, red = losses, blue = brand/actions, teal = accent.
+Fonts are self-hosted from ./static/fonts (see .streamlit/config.toml).
+"""
+import os
+
+import streamlit as st
+import streamlit.components.v1 as components
+
+from .icons import mask_url
+
+FONT_FACE = """
+@font-face{font-family:'Plus Jakarta Sans';src:url('/app/static/fonts/plus-jakarta-sans-latin-wght-normal.woff2') format('woff2');font-weight:200 800;font-style:normal;font-display:swap}
+"""
+
+TOKENS = FONT_FACE + """
+:root{
+  --bg:#f4f7fb; --surface:#ffffff; --surface2:#f7f9fd; --line:#e4eaf3; --line2:#d3dcee;
+  --text:#0d1b33; --muted:#5c6b85;
+  --ink:#0f57c2; --ink2:#0b429a; --inkbg:rgba(15,87,194,.08);
+  --teal:#0ea891; --teal-ink:#0a8272; --tealbg:rgba(14,168,145,.10);
+  --pos:#0c9d6e; --pos-ink:#0a7d57; --posbg:rgba(12,157,110,.10);
+  --neg:#e8535e; --neg-ink:#c43440; --negbg:rgba(232,83,94,.10);
+  --warm:#f59e0b; --warm-ink:#b47307; --warmbg:rgba(245,158,11,.12);
+  --ui:'Plus Jakarta Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  --sh:0 1px 2px rgba(13,27,51,.05), 0 12px 28px -16px rgba(13,27,51,.20);
+  --sh2:0 2px 4px rgba(13,27,51,.06), 0 22px 40px -20px rgba(13,27,51,.30);
+  --r:16px; --ease:cubic-bezier(.2,.8,.2,1); --spring:cubic-bezier(.34,1.56,.64,1);
+}
+"""
+
+# ------------------------------------------------------------------ global (parent page)
+GLOBAL_CSS = (TOKENS + """
+html, body{ background:var(--bg); }
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"]{ font-family:var(--ui); color:var(--text); background:transparent !important; }
+.stApp :where(p,label,li,input,textarea,button,h1,h2,h3,h4,[data-baseweb="select"] div){ font-family:var(--ui); }
+h1,h2,h3,h4{ letter-spacing:-.015em !important; color:var(--text); }
+
+/* fine dot-grid backdrop: a calm trading-desk texture, distinct from a flat wash */
+.stApp::before{ content:""; position:fixed; inset:0; z-index:-1; pointer-events:none;
+  background-image:radial-gradient(rgba(15,87,194,.05) 1px, transparent 1px);
+  background-size:26px 26px;
+  mask-image:linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.25) 55%, rgba(0,0,0,.9));
+  -webkit-mask-image:linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.25) 55%, rgba(0,0,0,.9)); }
+.stApp::after{ content:""; position:fixed; inset:-10%; z-index:-1; pointer-events:none;
+  background:
+    radial-gradient(640px 420px at 92% -4%, rgba(15,87,194,.10), transparent 62%),
+    radial-gradient(680px 500px at -6% 104%, rgba(14,168,145,.09), transparent 62%);
+  animation:mktDrift 26s ease-in-out infinite alternate; }
+@keyframes mktDrift{ to{ transform:translate3d(22px,-18px,0) scale(1.05) } }
+
+/* zero out the native header strip (the blank space above the topbar);
+   stays in the DOM (and clickable for the sidebar expand control) at zero height */
+header[data-testid="stHeader"]{ height:0 !important; min-height:0 !important; padding:0 !important;
+  visibility:hidden; pointer-events:none; overflow:visible; }
+header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visible; pointer-events:auto; }
+.block-container{ padding:.6rem 2rem 3rem !important; max-width:1400px; }
+[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"]{ gap:.7rem; }
+
+/* entrance for every element on (re)run */
+[data-testid="stElementContainer"], [data-testid="stTabs"]{ animation:mktIn .55s var(--ease) both; }
+@keyframes mktIn{ from{opacity:0; transform:translateY(12px) scale(.995)} to{opacity:1; transform:none} }
+
+/* ---------------------------------------------------------- sidebar geometry */
+[data-testid="stSidebar"]{ background:#fbfcfe; border-right:1px solid var(--line); }
+[data-testid="stSidebar"][aria-expanded="true"]{ width:296px !important; min-width:296px !important; max-width:296px !important; }
+[data-testid="stSidebarHeader"]{ padding:10px 10px 6px 14px !important; align-items:center; margin-bottom:0; }
+[data-testid="stSidebarContent"]{ padding-left:0 !important; padding-right:0 !important; }
+[data-testid="stSidebarUserContent"]{ padding:4px 14px 0 !important; }
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"]{ min-height:calc(100vh - 92px); gap:.15rem; }
+.sb-label{ font-size:12px; font-weight:700; color:var(--muted); padding:6px 10px 10px; letter-spacing:.06em; text-transform:uppercase; }
+
+/* custom animated sidebar toggle (replaces Streamlit's default chevrons) */
+[data-testid="stSidebarHeader"] button, [data-testid="collapsedControl"]{
+  position:relative; width:34px !important; height:34px !important; min-height:34px !important; padding:0 !important;
+  opacity:1 !important; visibility:visible !important;
+  border-radius:10px !important; background:#eef2f9 !important; border:1px solid var(--line) !important;
+  box-shadow:none !important;
+  transition:background .25s, border-color .25s, transform .35s var(--spring); }
+[data-testid="collapsedControl"]{ background:#fff !important; box-shadow:var(--sh) !important; }
+[data-testid="stSidebarHeader"] button svg, [data-testid="collapsedControl"] svg{ display:none !important; }
+[data-testid="stSidebarHeader"] button::before, [data-testid="collapsedControl"]::before{
+  content:""; position:absolute; left:50%; top:50%; width:17px; height:17px; margin:-8.5px 0 0 -8.5px;
+  background:var(--muted);
+  -webkit-mask:url("__SB_CLOSE__") center/contain no-repeat; mask:url("__SB_CLOSE__") center/contain no-repeat;
+  transition:background .25s, transform .4s var(--spring); }
+[data-testid="collapsedControl"]::before{ -webkit-mask-image:url("__SB_OPEN__"); mask-image:url("__SB_OPEN__"); }
+[data-testid="stSidebarHeader"] button:hover, [data-testid="collapsedControl"]:hover{
+  background:var(--ink) !important; border-color:var(--ink2) !important; transform:scale(1.07); }
+[data-testid="stSidebarHeader"] button:hover::before, [data-testid="collapsedControl"]:hover::before{ background:#fff; }
+[data-testid="stSidebarHeader"] button:hover::before{ transform:translateX(-2.5px); }
+[data-testid="collapsedControl"]:hover::before{ transform:translateX(2.5px); }
+[data-testid="stSidebarHeader"] button:active, [data-testid="collapsedControl"]:active{ transform:scale(.9); }
+
+/* collapsible groups: icon chip ::before, live value pill ::after */
+[data-testid="stSidebar"] [data-testid="stExpander"]{ border:0 !important; background:transparent !important; box-shadow:none !important; margin:0 0 2px; border-radius:12px; }
+[data-testid="stSidebar"] [data-testid="stExpander"] details{ border:0 !important; background:transparent !important; }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary{
+  display:flex; align-items:center; gap:10px; padding:9px 8px 9px 9px !important; border-radius:11px; font-weight:650; color:var(--text);
+  transition:background .2s, transform .25s var(--spring); }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary:hover{ background:#eef2f9; transform:translateX(2px); }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-child{ display:contents; }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-child > span{ order:3; flex:none; display:inline-flex; color:var(--muted); transition:transform .3s var(--ease); }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-child > div{ order:1; flex:1 1 0; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary p{ font-weight:650; font-size:.94rem; margin:0; }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary::before{
+  content:""; flex:none; width:30px; height:30px; border-radius:9px; background-color:#e8eef8; transition:background-color .3s, transform .4s var(--spring);
+  background-size:16px 16px; background-repeat:no-repeat; background-position:center; }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary::after{
+  order:2; flex:none; margin-left:2px; font-size:11px; font-weight:650; color:var(--muted); background:#eef2f9; padding:3px 9px; border-radius:999px; white-space:nowrap; max-width:110px; overflow:hidden; text-overflow:ellipsis; }
+[data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary{ background:#eff3fa; }
+[data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary::before{ background-color:var(--ink); transform:rotate(-6deg) scale(1.05); }
+[data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary::after{ background:#fff; color:var(--ink); box-shadow:inset 0 0 0 1px var(--line2); }
+[data-testid="stSidebar"] [data-testid="stExpanderDetails"]{ margin:6px 0 12px 24px; padding:2px 0 2px 16px; border:0 !important; border-left:2px solid var(--line) !important; animation:mktIn .4s var(--ease) both; }
+
+/* per-group icons (keyed containers -> .st-key-grp_<key>) */
+.st-key-grp_analyst summary::before{ -webkit-mask:url("__GIA__") center/contain no-repeat; mask:url("__GIA__") center/contain no-repeat; }
+.st-key-grp_data summary::before{ -webkit-mask:url("__GID__") center/contain no-repeat; mask:url("__GID__") center/contain no-repeat; }
+.st-key-grp_prompts summary::before{ -webkit-mask:url("__GIP__") center/contain no-repeat; mask:url("__GIP__") center/contain no-repeat; }
+
+/* radios -> selectable rows */
+[data-testid="stSidebar"] [data-testid="stRadio"] label{
+  transition:transform .25s var(--spring), background .25s, box-shadow .25s; border-radius:10px; padding:.32rem .55rem; margin-bottom:1px; }
+[data-testid="stSidebar"] [data-testid="stRadio"] label:hover{ transform:translateX(3px); background:#eef2f9; }
+[data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked){ background:var(--inkbg); font-weight:600; }
+
+/* status footer pinned to the bottom of the sidebar */
+[data-testid="stSidebarUserContent"] [data-testid="stLayoutWrapper"]:has(> .st-key-sb_footer){ position:sticky; bottom:0; margin-top:auto; z-index:5; background:linear-gradient(180deg, rgba(251,252,254,0), #fbfcfe 18%); }
+.st-key-sb_footer{ padding:14px 2px 14px; }
+.sb-status{ display:flex; align-items:center; gap:11px; padding:11px 13px; border-radius:13px; background:#fff; border:1px solid var(--line); box-shadow:var(--sh); margin-bottom:9px; }
+.sb-status .dot{ flex:none; width:9px; height:9px; border-radius:50%; background:var(--pos); box-shadow:0 0 0 0 rgba(12,157,110,.5); animation:mktDot 2.2s ease-out infinite; }
+.sb-status.idle .dot{ background:var(--line2); animation:none; }
+.sb-status b{ display:block; font-size:13px; font-weight:700; line-height:1.25; }
+.sb-status small{ display:block; font-size:11.5px; color:var(--muted); font-weight:500; margin-top:1px; }
+@keyframes mktDot{ 0%{box-shadow:0 0 0 0 rgba(12,157,110,.5)} 70%,100%{box-shadow:0 0 0 9px rgba(12,157,110,0)} }
+
+/* full-width refresh button (mask icon spins on hover) */
+.st-key-sb_refresh button{ --ri:url("__RI__"); width:100%; border-radius:11px; justify-content:center; gap:8px; }
+.st-key-sb_refresh button::before{ content:""; width:15px; height:15px; background:currentColor; -webkit-mask:var(--ri) center/contain no-repeat; mask:var(--ri) center/contain no-repeat; transition:transform .5s var(--spring); }
+.st-key-sb_refresh button:hover::before{ transform:rotate(-200deg); }
+
+/* sliders */
+[data-testid="stSlider"] [role="slider"]{ transition:transform .25s var(--spring); animation:mktThumb 2.8s ease-out infinite; }
+[data-testid="stSlider"] [role="slider"]:hover, [data-testid="stSlider"] [role="slider"]:active{ transform:scale(1.3); }
+@keyframes mktThumb{ 0%{box-shadow:0 0 0 0 rgba(15,87,194,.35)} 70%,100%{box-shadow:0 0 0 11px rgba(15,87,194,0)} }
+
+/* inputs / selects / checkboxes */
+[data-testid="stTextInput"] input, [data-testid="stTextArea"] textarea, [data-baseweb="select"] > div{
+  background:#fff !important; border:1px solid var(--line2) !important; border-radius:12px !important;
+  transition:border-color .25s, box-shadow .3s, transform .25s var(--spring); }
+[data-testid="stTextInput"] input:focus, [data-testid="stTextArea"] textarea:focus{
+  border-color:var(--ink) !important; box-shadow:0 0 0 4px rgba(15,87,194,.13) !important; transform:translateY(-1px); }
+[data-testid="stTextInput"] input{ font-size:1.02rem; padding:.85rem 1rem; }
+[data-baseweb="select"] > div:hover{ border-color:var(--ink) !important; }
+[data-testid="stCheckbox"] label{ padding:.2rem .3rem; border-radius:9px; transition:background .2s; }
+[data-testid="stCheckbox"] label:hover{ background:#eef2f9; }
+
+/* buttons: pills that lift */
+.stButton > button{
+  position:relative; overflow:hidden; border-radius:999px; border:1px solid var(--line2); background:#fff; color:var(--text);
+  font-size:.8rem; font-weight:600; padding:.38rem .95rem; box-shadow:0 1px 2px rgba(13,27,51,.05);
+  transition:transform .3s var(--spring), border-color .25s, background .25s, box-shadow .3s, color .25s; }
+.stButton > button:hover{ transform:translateY(-3px); border-color:var(--ink); color:var(--ink); box-shadow:0 12px 22px -12px rgba(15,87,194,.45); }
+.stButton > button:active{ transform:scale(.95); }
+.stButton > button p{ white-space:normal !important; overflow:visible !important; text-overflow:clip !important; line-height:1.3; }
+.stButton > button{ height:auto; min-height:2.4rem; }
+
+[data-testid="stAlert"]{ border-radius:14px; animation:mktIn .5s var(--ease) both; }
+[data-testid="stCaptionContainer"]{ color:var(--muted); }
+
+/* ---------------------------------------------------------- chat canvas */
+[data-testid="stChatMessage"]{ background:#fff; border:1px solid var(--line); border-radius:16px; padding:10px 16px; box-shadow:var(--sh); animation:mktIn .5s var(--ease) both; }
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p{ line-height:1.65; }
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] table{ font-size:.9rem; }
+
+/* hide native avatars (we style the bubbles themselves) */
+[data-testid="stChatMessage"] [data-testid="stChatMessageAvatar"],
+[data-testid="stChatMessage"] [data-testid="stAvatar"],
+[data-testid="stChatMessage"] [data-testid="stAvatarImage"]{ display:none !important; }
+
+/* user: gradient bubble, right-aligned */
+[data-testid="stChatMessage"][aria-label="user"]{ background:transparent !important; border:0 !important; box-shadow:none !important; padding:4px 2px; }
+[data-testid="stChatMessage"][aria-label="user"] [data-testid="stMarkdownContainer"]{
+  width:fit-content; margin-left:auto; max-width:86%;
+  background:linear-gradient(135deg, #2266d4, var(--ink2)); color:#fff;
+  padding:.6rem 1rem; border-radius:16px 16px 4px 16px; box-shadow:var(--sh); }
+[data-testid="stChatMessage"][aria-label="user"] p{ color:#fff !important; margin:0; font-weight:600; }
+
+/* chat input: floating white bar */
+[data-testid="stChatInput"]{ background:#fff; border:1px solid var(--line2); border-radius:16px; box-shadow:var(--sh2); transition:border-color .25s, box-shadow .3s; }
+[data-testid="stChatInput"]:focus-within{ border-color:var(--ink); box-shadow:0 0 0 4px rgba(15,87,194,.13); }
+[data-testid="stChatInput"] textarea{ font-family:var(--ui); font-size:1rem; color:var(--text); }
+[data-testid="stChatInput"] button{ background:var(--ink); border-radius:12px; transition:transform .3s var(--spring), background .25s; }
+[data-testid="stChatInput"] button:hover{ transform:scale(1.1); background:var(--ink2); }
+[data-testid="stChatInput"] button[disabled]{ background:var(--line2); transform:none; }
+
+/* parent-page FX (created by inject_parent_fx) */
+#mkt-prog{ position:fixed; top:0; left:0; height:3px; width:100%; z-index:99999; transform-origin:0 50%; transform:scaleX(0);
+  background:linear-gradient(90deg,var(--ink),var(--teal)); }
+#mkt-glow{ position:fixed; left:0; top:0; width:520px; height:520px; margin:-260px 0 0 -260px; pointer-events:none; z-index:-1;
+  background:radial-gradient(circle, rgba(15,87,194,.10), rgba(14,168,145,.05) 42%, transparent 68%); }
+.mkt-rip{ position:absolute; border-radius:50%; pointer-events:none; background:rgba(15,87,194,.18); transform:scale(0); animation:mktRip .65s ease-out forwards; }
+@keyframes mktRip{ to{ transform:scale(4); opacity:0 } }
+
+@media (prefers-reduced-motion: reduce){
+  *{ animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
+  #mkt-glow{ display:none; }
+}
+""") \
+    .replace("__GIA__", mask_url("bot")) \
+    .replace("__GID__", mask_url("sliders")) \
+    .replace("__GIP__", mask_url("zap")) \
+    .replace("__RI__", mask_url("refresh")) \
+    .replace("__SB_CLOSE__", mask_url("panel-close")) \
+    .replace("__SB_OPEN__", mask_url("panel-open"))
+
+# ------------------------------------------------------------------ iframe base
+BASE_CSS = TOKENS + """
+*{ box-sizing:border-box; margin:0; padding:0; }
+html,body{ background:transparent; color:var(--text); font-family:var(--ui); font-size:14px; overflow-x:hidden; -webkit-font-smoothing:antialiased; }
+body{ padding:2px 3px 8px; }
+h1,h2,h3,h4{ font-family:var(--ui); letter-spacing:-.015em; }
+.mono{ font-variant-numeric:tabular-nums; }
+.surf{ background:var(--surface); border:1px solid var(--line); border-radius:var(--r); box-shadow:var(--sh); }
+.tilt{ transition:transform .35s var(--ease), box-shadow .35s, border-color .3s; position:relative; }
+.tilt:hover{ transform:translateY(-3px); border-color:var(--line2); box-shadow:var(--sh2); }
+@keyframes rise{ from{ opacity:0; transform:translateY(18px) scale(.985) } to{ opacity:1; transform:none } }
+@keyframes pop{ 0%{ opacity:0; transform:scale(.4) } 70%{ transform:scale(1.1) } 100%{ opacity:1; transform:scale(1) } }
+@keyframes shimmer{ to{ background-position:-200% 0 } }
+@keyframes float{ 0%,100%{ transform:translateY(0) } 50%{ transform:translateY(-4px) } }
+@keyframes spin{ to{ transform:rotate(360deg) } }
+@keyframes fillbar{ from{ transform:scaleX(0) } to{ transform:scaleX(1) } }
+@media (prefers-reduced-motion: reduce){
+  *{ animation-duration:.001ms !important; animation-delay:0s !important; transition-duration:.001ms !important; }
+}
+"""
+
+BASE_JS = r"""
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $ = (s, r=document) => r.querySelector(s), $$ = (s, r=document) => [...r.querySelectorAll(s)];
+
+/* auto-resize the host iframe to its content: measure the body (never scrollHeight,
+   which cannot shrink), patch the frame and up to 4 ancestor wrappers, keep watching. */
+let _lastH = 0;
+function fit(){
+  try{
+    const h = Math.ceil(document.body.getBoundingClientRect().height);
+    if (h > 0 && h !== _lastH){
+      _lastH = h; const f = window.frameElement; f.style.height = h + 'px'; f.setAttribute('height', h);
+      for (let e = f.parentElement, i = 0; e && i < 4; e = e.parentElement, i++){
+        e.style.setProperty('height', h + 'px', 'important'); e.style.setProperty('min-height', h + 'px', 'important');
+        e.style.setProperty('flex', '0 0 ' + h + 'px', 'important');
+        if (e.getAttribute('data-testid') === 'stElementContainer') break;
+      }
+    }
+  }catch(e){}
+}
+new ResizeObserver(fit).observe(document.body);
+addEventListener('resize', fit);
+addEventListener('load', () => { fit(); setTimeout(fit, 300); });
+(document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => { fit(); setTimeout(fit, 250); });
+{ let n = 0; const iv = setInterval(() => { fit(); if (++n > 24){ clearInterval(iv); setInterval(fit, 1200); } }, 250); }
+
+/* count-up numbers: <span data-count="1234" data-dec="2" data-pre="" data-suf=""> */
+function countUp(root=document){
+  $$('[data-count]', root).forEach(el => {
+    const to = parseFloat(el.dataset.count), dec = +(el.dataset.dec||0), pre = el.dataset.pre||'', suf = el.dataset.suf||'';
+    const fmt = v => pre + v.toLocaleString('en-IN',{minimumFractionDigits:dec,maximumFractionDigits:dec}) + suf;
+    if (REDUCED || isNaN(to)) { el.textContent = fmt(to); return; }
+    const dur = +(el.dataset.dur||1200), delay = +(el.dataset.delay||0); let t0=null;
+    const step = ts => { if(t0===null) t0 = ts+delay; const p = Math.min(Math.max((ts-t0)/dur,0),1);
+      const e = p===1 ? 1 : 1-Math.pow(2,-10*p); el.textContent = fmt(to*e); if(p<1) requestAnimationFrame(step); };
+    el.textContent = fmt(0); requestAnimationFrame(step);
+  });
+}
+
+/* material ripple on .ripple hosts */
+document.addEventListener('pointerdown', e => {
+  const host = e.target.closest('.ripple'); if(!host) return;
+  const r = host.getBoundingClientRect(), s = Math.max(r.width, r.height), d = document.createElement('span');
+  d.style.cssText = `position:absolute;border-radius:50%;pointer-events:none;background:rgba(15,87,194,.16);transform:scale(0);width:${s}px;height:${s}px;left:${e.clientX-r.left-s/2}px;top:${e.clientY-r.top-s/2}px;animation:mktRip .6s ease-out forwards`;
+  host.appendChild(d); setTimeout(() => d.remove(), 650);
+});
+
+addEventListener('DOMContentLoaded', () => { countUp(); fit(); });
+"""
+
+
+# ------------------------------------------------------------------ engine
+def _embed(doc: str, height: int, scrolling: bool = False):
+    """components.v1.html while it exists; fall back to st.iframe if removed upstream."""
+    if not os.environ.get("STOCKAI_USE_ST_IFRAME"):
+        try:
+            components.html(doc, height=height, scrolling=scrolling)
+            return
+        except (AttributeError, RuntimeError, NotImplementedError):
+            pass
+    st.iframe(doc, height="content" if height else 1)
+
+
+def render(body: str, height: int = 300, css: str = "", script: str = "", scrolling: bool = False):
+    """Render an animated HTML component. `height` is the first-paint guess; the iframe
+    resizes itself to its content via BASE_JS."""
+    doc = (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        f"<style>{BASE_CSS}{css}</style></head><body>{body}"
+        f"<script>try{{{BASE_JS}\n{script}}}catch(err){{console.error(err)}}</script></body></html>"
+    )
+    _embed(doc, height, scrolling)
+
+
+def inject_global_css():
+    st.markdown(f"<style>{GLOBAL_CSS}</style>", unsafe_allow_html=True)
+
+
+_PARENT_FX_JS = r"""
+(function(){
+  var P = window.parent, D = P.document;
+  if (D.getElementById('mkt-prog')) return;              /* rerun guard */
+  var s = D.createElement('style');
+  s.textContent = '#mkt-glow{position:fixed;left:0;top:0;width:520px;height:520px;margin:-260px 0 0 -260px;pointer-events:none;z-index:-1;background:radial-gradient(circle, rgba(15,87,194,.10), rgba(14,168,145,.05) 42%, transparent 68%)}';
+  D.head.appendChild(s);
+  var bar = D.createElement('div'); bar.id = 'mkt-prog'; D.body.appendChild(bar);
+  var glow = D.createElement('div'); glow.id = 'mkt-glow'; D.body.appendChild(glow);
+  var reduced = P.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!reduced){
+    var tx = P.innerWidth/2, ty = P.innerHeight/3, gx = tx, gy = ty;
+    D.addEventListener('pointermove', function(e){ tx = e.clientX; ty = e.clientY; });
+    (function loop(){ gx += (tx-gx)*.09; gy += (ty-gy)*.09; glow.style.transform = 'translate(' + gx + 'px,' + gy + 'px)'; P.requestAnimationFrame(loop); })();
+  }
+  D.addEventListener('scroll', function(e){
+    var t = e.target; if(!t || t.nodeType !== 1) return;
+    var max = t.scrollHeight - t.clientHeight; if (max < 40) return;
+    bar.style.transform = 'scaleX(' + Math.min(1, t.scrollTop/max) + ')';
+  }, true);
+  D.addEventListener('pointerdown', function(e){
+    var b = e.target.closest && e.target.closest('button'); if(!b || reduced) return;
+    var r = b.getBoundingClientRect(), s2 = Math.max(r.width, r.height), d = D.createElement('span');
+    d.className = 'mkt-rip';
+    d.style.cssText = 'width:' + s2 + 'px;height:' + s2 + 'px;left:' + (e.clientX-r.left-s2/2) + 'px;top:' + (e.clientY-r.top-s2/2) + 'px';
+    b.style.position = b.style.position || 'relative'; b.style.overflow = 'hidden'; b.appendChild(d);
+    setTimeout(function(){ d.remove(); }, 700);
+  });
+})();
+"""
+
+
+def inject_parent_fx() -> None:
+    st.markdown("<style>#mkt-prog{position:fixed;top:0;left:0;height:3px;width:100%;z-index:99999;"
+                "transform-origin:0 50%;transform:scaleX(0);"
+                "background:linear-gradient(90deg,var(--ink),var(--teal))}</style>", unsafe_allow_html=True)
+    components.html("<!doctype html><body><script>" + _PARENT_FX_JS + "</script></body>", height=0)
+
+
+def _cssq(v: str, n: int = 28) -> str:
+    """Make a string safe for CSS content:"..."."""
+    return (str(v).replace("\\", "").replace('"', "").replace("'", "")
+            .replace("\n", " ").strip()[:n])
+
+
+def inject_sidebar_state(summaries: dict) -> None:
+    """Live value pills on each collapsed sidebar group (expander summary::after)."""
+    css = "".join(
+        f'.st-key-grp_{k} [data-testid="stExpander"] summary::after{{content:"{_cssq(v)}"}}'
+        for k, v in summaries.items())
+    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)

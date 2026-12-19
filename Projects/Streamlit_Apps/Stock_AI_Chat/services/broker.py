@@ -1,0 +1,241 @@
+"""Angel One broker access for Stock AI Chat.
+
+SmartAPI session credentials live in Unity Catalog secrets (workspace.angel_one), read over
+REST with the app's own service principal. Market-data helpers return plain pandas/dict
+structures ready for prompt building and view rendering.
+"""
+import datetime as dt
+import time
+
+import pandas as pd
+import pyotp
+import requests
+from SmartApi import SmartConnect
+from databricks.sdk import WorkspaceClient
+
+SCHEMA = "workspace.angel_one"
+KEYS = ("api_key", "client_id", "pin", "top_secret")
+EXCHANGE = "NSE"
+
+
+class BrokerUnavailable(RuntimeError):
+    """Angel One login or market data could not be retrieved."""
+
+
+def _uc_secret(name):
+    """Read one Unity Catalog secret value (needs READ SECRET on the app SP)."""
+    w = WorkspaceClient()
+    url = f"{w.config.host.rstrip('/')}/api/2.1/unity-catalog/secrets/{SCHEMA}.{name}"
+    resp = requests.get(url, params={"include_value": "true"},
+                         headers={**w.config.authenticate()}, timeout=30)
+    if resp.status_code != 200:
+        raise BrokerUnavailable(
+            f"Could not read secret '{name}' (HTTP {resp.status_code}). Make sure the "
+            "app's service principal has READ SECRET on the workspace.angel_one secrets.")
+    value = resp.json().get("effective_value")
+    if not value:
+        raise BrokerUnavailable(f"Secret '{name}' is empty or unreadable.")
+    return value
+
+
+class AngelBroker:
+    """A logged-in SmartConnect wrapper with market-data helpers."""
+
+    def __init__(self):
+        self._login()
+
+    # ---------------------------------------------------------------- session
+    def _login(self):
+        creds = {k: _uc_secret(k) for k in KEYS}
+        self.api = SmartConnect(creds["api_key"])
+        last_err = None
+        for attempt in range(3):
+            try:
+                res = self.api.generateSession(
+                    creds["client_id"], creds["pin"], pyotp.TOTP(creds["top_secret"]).now())
+                if res.get("status"):
+                    return
+                last_err = res.get("message", "login rejected")
+            except Exception as exc:  # noqa: BLE001 - report the last raw error
+                last_err = str(exc)
+            time.sleep(2 * (attempt + 1))
+        raise BrokerUnavailable(f"Angel One login failed: {last_err}")
+
+    def _call(self, fn, *args, **kwargs):
+        """Call a SmartConnect API; re-login once and retry on session errors."""
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            if "token" in str(exc).lower() or "session" in str(exc).lower():
+                self._login()
+                return fn(*args, **kwargs)
+            raise
+
+    # ---------------------------------------------------------------- portfolio
+    def holdings(self):
+        """Return (records, totals) for the current holdings, like the source notebook."""
+        data = self._call(self.api.allholding).get("data") or {}
+        rows = pd.DataFrame(data.get("holdings", []))
+        empty_totals = {"invested": 0.0, "current": 0.0, "pnl": 0.0, "pnl_pct": 0.0,
+                         "day_pnl": 0.0, "n": 0}
+        if rows.empty:
+            return [], empty_totals
+        rows["invested"] = rows["averageprice"] * rows["quantity"]
+        rows["current"] = rows["ltp"] * rows["quantity"]
+        rows["day_pnl"] = (rows["ltp"] - rows["close"]) * rows["quantity"]
+        rows["day_pct"] = (rows["ltp"] / rows["close"] - 1) * 100
+        out = rows[["tradingsymbol", "symboltoken", "exchange", "quantity", "averageprice",
+                    "ltp", "close", "invested", "current", "day_pnl", "day_pct",
+                    "profitandloss", "pnlpercentage"]]
+        out = out.rename(columns={"profitandloss": "pnl", "pnlpercentage": "pnl_pct"})
+        out = out.sort_values("pnl_pct", ascending=False)
+        invested = float(out["invested"].sum())
+        current = float(out["current"].sum())
+        totals = {
+            "invested": invested,
+            "current": current,
+            "pnl": float(out["pnl"].sum()),
+            "pnl_pct": (current / invested - 1) * 100 if invested else 0.0,
+            "day_pnl": float(out["day_pnl"].sum()),
+            "n": int(len(out)),
+        }
+        return out.to_dict("records"), totals
+
+    # ------------------------------------------------------- symbols & quotes
+    def search(self, query):
+        res = self._call(self.api.searchScrip, EXCHANGE, query)
+        if not res.get("status"):
+            return []
+        return res.get("data") or []
+
+    def search_best(self, query):
+        """Best NSE symbol match for a free-text token (prefers exact -EQ)."""
+        hits = self.search(query)
+        if not hits:
+            return None
+        q = query.upper()
+        for h in hits:
+            if h.get("tradingsymbol", "").upper() == f"{q}-EQ":
+                return h
+        for h in hits:
+            if h.get("tradingsymbol", "").endswith("-EQ"):
+                return h
+        return hits[0]
+
+    def quote(self, symbol, token):
+        res = self._call(self.api.ltpData, EXCHANGE, symbol, str(token))
+        if res.get("status"):
+            return res.get("data") or {}
+        return {}
+
+    def candles(self, symbol, token, days=370):
+        """Daily OHLCV candles as a DataFrame (ts, open, high, low, close, volume)."""
+        end = dt.datetime.now()
+        start = end - dt.timedelta(days=days)
+        params = {"exchange": EXCHANGE, "symboltoken": str(token), "interval": "ONE_DAY",
+                  "fromdate": start.strftime("%Y-%m-%d %H:%M"),
+                  "todate": end.strftime("%Y-%m-%d %H:%M")}
+        res = self._call(self.api.getCandleData, params)
+        data = res.get("data") or []
+        if isinstance(data, dict):
+            data = data.get("data") or []
+        df = pd.DataFrame(data, columns=["ts", "open", "high", "low", "close", "volume"])
+        if df.empty:
+            return df
+        df["ts"] = pd.to_datetime(df["ts"])
+        df = df.sort_values("ts").reset_index(drop=True)
+        for col in ("open", "high", "low", "close", "volume"):
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        return df
+
+    # ------------------------------------------------------------- analytics
+    @staticmethod
+    def technicals(df, months=6):
+        """Compact metrics from a daily-candle DataFrame (52w stats from the full frame)."""
+        if df is None or df.empty:
+            return {}
+        close = df["close"].dropna()
+        if len(close) < 5:
+            return {"last_close": round(float(close.iloc[-1]), 2)}
+
+        def sma(n):
+            return round(float(close.tail(n).mean()), 2) if len(close) >= n else None
+
+        win = close.tail(max(21, months * 21))
+
+        def ret(trading_days):
+            if len(win) > trading_days and float(win.iloc[-trading_days - 1]) > 0:
+                return round((float(win.iloc[-1]) / float(win.iloc[-trading_days - 1]) - 1) * 100, 2)
+            return None
+
+        hi = float(df["high"].max())
+        lo = float(df["low"].min())
+        last = float(close.iloc[-1])
+        pct = win.pct_change().dropna()
+        vol = round(float(pct.std()) * (252 ** 0.5) * 100, 1) if len(pct) > 20 else None
+        rsi = None
+        if len(close) > 15:
+            delta = close.diff().dropna().tail(14)
+            up = float(delta.clip(lower=0).mean())
+            down = float(-delta.clip(upper=0).mean())
+            if down > 0:
+                rsi = round(100 - 100 / (1 + up / down), 1)
+        return {
+            "last_close": round(last, 2),
+            "ret_1m": ret(21), "ret_3m": ret(63), "ret_6m": ret(126),
+            "hi_52w": round(hi, 2), "lo_52w": round(lo, 2),
+            "pct_off_high": round((last / hi - 1) * 100, 1),
+            "pct_off_low": round((last / lo - 1) * 100, 1),
+            "hi_date": str(df.loc[df["high"].idxmax(), "ts"])[:10],
+            "lo_date": str(df.loc[df["low"].idxmin(), "ts"])[:10],
+            "sma20": sma(20), "sma50": sma(50), "sma200": sma(200),
+            "vol_ann_pct": vol, "rsi14": rsi,
+        }
+
+    # --------------------------------------------------------- prompt context
+    def context_for(self, symbol, token, months=6, detailed=False, held_qty=None, held_avg=None):
+        """Markdown context block about one stock, ready to drop into the system prompt."""
+        q = self.quote(symbol, token)
+        df = self.candles(symbol, token, days=370)
+        t = self.technicals(df, months)
+        L = [f"## {symbol} ({EXCHANGE}) - live snapshot"]
+        if q:
+            L.append(f"LTP \u20b9{q.get('ltp')} | open \u20b9{q.get('open')} | "
+                     f"high \u20b9{q.get('high')} | low \u20b9{q.get('low')} | "
+                     f"prev close \u20b9{q.get('close')}")
+        else:
+            L.append("(live quote unavailable)")
+        if t:
+            L.append("Returns (close): " + " | ".join(
+                f"{lb} {t[k]:+.1f}%" if t.get(k) is not None else f"{lb} n/a"
+                for k, lb in (("ret_1m", "1m"), ("ret_3m", "3m"), ("ret_6m", "6m"))))
+            if t.get("hi_52w"):
+                L.append(f"52w range \u20b9{t['lo_52w']} - \u20b9{t['hi_52w']} "
+                         f"(low {t['lo_date']}, high {t['hi_date']}); "
+                         f"now {t['pct_off_high']:+.1f}% off high, +{t['pct_off_low']:.1f}% above low")
+            smas = [f"SMA{lab} \u20b9{t[k]}" for k, lab in (("sma20", "20"), ("sma50", "50"), ("sma200", "200"))
+                    if t.get(k) is not None]
+            if smas:
+                L.append("Moving averages: " + " | ".join(smas))
+            extra = []
+            if t.get("vol_ann_pct") is not None:
+                extra.append(f"annualised vol ~{t['vol_ann_pct']}%")
+            if t.get("rsi14") is not None:
+                extra.append(f"RSI14 {t['rsi14']}")
+            if extra:
+                L.append("Risk/technical: " + " | ".join(extra))
+        if detailed and not df.empty:
+            tail = df.tail(10).reset_index(drop=True)
+            segs = []
+            for i in range(len(tail)):
+                r = tail.iloc[i]
+                chg = "" if i == 0 else f" {(r.close / tail.iloc[i - 1].close - 1) * 100:+.1f}%"
+                segs.append(f"{str(r.ts)[:10]} \u20b9{r.close:.2f}{chg}")
+            L.append("Last sessions (date, close, day change): " + "; ".join(segs))
+        if held_qty:
+            ltp = float(q.get("ltp") or t.get("last_close") or 0)
+            L.append(f"## Your position in {symbol}")
+            L.append(f"{held_qty:g} shares @ avg \u20b9{held_avg:.2f}; "
+                     f"unrealised P&L {(ltp - float(held_avg)) * float(held_qty):+,.0f} \u20b9 "
+                     f"({(ltp / float(held_avg) - 1) * 100:+.1f}%)")
+        return "\n".join(L)
