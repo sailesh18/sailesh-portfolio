@@ -21,6 +21,26 @@ def _num(v, dec=2):
         return esc(v)
 
 
+def _inr(v, dec=2):
+    """Indian digit grouping (12,34,567.89), matching the JS count-up formatter."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return esc(v)
+    s = f"{abs(v):.{dec}f}"
+    whole, _, frac = s.partition(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        parts = []
+        while len(head) > 2:
+            parts.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            parts.insert(0, head)
+        whole = ",".join(parts + [tail])
+    return ("-" if v < 0 else "") + whole + (("." + frac) if frac else "")
+
+
 # --------------------------------------------------------------------- topbar
 _TOPBAR_CSS = """
 .topbar{ display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 18px;
@@ -50,9 +70,10 @@ _TOPBAR_CSS = """
 """.replace("__LOGO__", mask_url("chart-line")).replace("__BOT__", mask_url("bot"))
 
 
-def topbar(model_label="GPT-OSS 120B", connected=True, market_open=False):
-    mkt_dot = "pos" if market_open else "mut"
-    mkt_txt = "Open" if market_open else "Closed"
+def topbar(model_label="GPT-OSS 120B", connected=True, market_open=False, source="off"):
+    mkt_dot = "pos" if source in ("ws", "poll") or market_open else "mut"
+    mkt_txt = {"ws": "Streaming", "poll": "Polling"}.get(source) or (
+        "Open" if market_open else "Closed")
     conn = ('<div class="chip"><span class="dot pos"></span>Angel One · connected</div>' if connected
             else '<div class="chip"><span class="dot neg"></span>Angel One · offline</div>')
     html = f"""
@@ -66,7 +87,7 @@ def topbar(model_label="GPT-OSS 120B", connected=True, market_open=False):
   </div>
   <div class="tb-right">
     {conn}
-    <div class="chip"><span class="dot {mkt_dot}"></span>NSE · {mkt_txt}</div>
+    <div class="chip"><span class="dot {mkt_dot}" data-p="mktdot"></span><span data-p="mkt">NSE · {mkt_txt}</span></div>
     <div class="chip"><span class="chip-ico"></span>{esc(model_label)}</div>
   </div>
 </div>"""
@@ -75,7 +96,7 @@ def topbar(model_label="GPT-OSS 120B", connected=True, market_open=False):
 
 # ------------------------------------------------------------- portfolio snapshot
 _SNAP_CSS = """
-.snap{ padding:16px 18px 14px; animation:rise .5s var(--ease) both; }
+.snap{ position:relative; padding:16px 18px 14px; animation:rise .5s var(--ease) both; }
 .stats{ display:flex; align-items:stretch; flex-wrap:wrap; gap:6px 0; }
 .stat{ display:flex; gap:12px; align-items:center; padding:4px 22px; position:relative; flex:1 1 210px; min-width:200px; }
 .stat + .stat::before{ content:""; position:absolute; left:0; top:20%; bottom:20%; border-left:2px dashed var(--line2); }
@@ -101,27 +122,53 @@ _SNAP_CSS = """
 .bar i.pos{ background:linear-gradient(90deg,var(--pos),#3ecf9a); }
 .bar i.neg{ background:linear-gradient(90deg,var(--neg),#f28b94); }
 @media (max-width:760px){ .stat{ padding:4px 12px; } .stat + .stat::before{ display:none; } }
+
+/* live-feed badge + per-chip live values (patched by the bridge in app.py) */
+.live-badge{ position:absolute; top:10px; right:14px; z-index:2; font-size:.68rem; font-weight:750;
+  padding:4px 10px; border-radius:999px; letter-spacing:.04em; transition:background .3s, color .3s; }
+.live-badge.on{ color:var(--pos-ink); background:var(--posbg); }
+.live-badge.idle{ color:var(--muted); background:var(--surface2); border:1px solid var(--line); }
+.hchip .lp{ color:var(--ink); font-weight:700; }
+.dpc{ font-size:.72rem; font-weight:750; padding:2px 8px; border-radius:999px; flex:none; }
+.dpc.pos{ color:var(--pos-ink); background:var(--posbg); }
+.dpc.neg{ color:var(--neg-ink); background:var(--negbg); }
 """.replace("__I1__", mask_url("wallet")).replace("__I2__", mask_url("coins")) \
     .replace("__I3__", mask_url("trend-up")).replace("__I4__", mask_url("activity"))
 
 
-def _count(value, dec, pre="", suf="", cls=""):
-    return (f'<span class="mono {cls}" data-count="{esc(value)}" data-dec="{dec}" '
-            f'data-pre="{esc(pre)}" data-suf="{esc(suf)}">{pre}{_num(value, dec)}{suf}</span>')
+def _count(value, dec, pre="", suf="", cls="", p=""):
+    attr = f' data-p="{esc(p)}"' if p else ""
+    return (f'<span class="mono {cls}"{attr} data-count="{esc(value)}" data-dec="{dec}" '
+            f'data-pre="{esc(pre)}" data-suf="{esc(suf)}">{pre}{_inr(value, dec)}{suf}</span>')
 
 
 def _hold_chip(r):
+    raw = str(r.get("tradingsymbol") or "")
     pnl_pct = float(r.get("pnl_pct") or 0.0)
+    day_pct = float(r.get("day_pct") or 0.0)
     cls = "pos" if pnl_pct >= 0 else "neg"
+    dcls = "pos" if day_pct >= 0 else "neg"
     width = min(100.0, abs(pnl_pct))
     side = "left" if pnl_pct >= 0 else "right"
-    return (f'<div class="hchip tilt"><b>{esc(r["tradingsymbol"])}</b>'
-            f'<small>{int(float(r.get("quantity") or 0))} sh @ {_num(r.get("averageprice"), 2)}</small>'
-            f'<span class="pnl {cls}">{"+" if pnl_pct >= 0 else ""}{_num(pnl_pct, 1)}%</span>'
+    return (f'<div class="hchip tilt"><b>{esc(raw)}</b>'
+            f'<small>{int(float(r.get("quantity") or 0))} sh @ {_inr(r.get("averageprice"), 2)} · '
+            f'<span class="lp mono" data-p="ltp|{esc(raw)}">{RUPEE}{_inr(r.get("ltp"), 2)}</span></small>'
+            f'<span class="pnl {cls}" data-p="pnlc|{esc(raw)}">{"+" if pnl_pct >= 0 else ""}{_inr(pnl_pct, 1)}%</span>'
+            f'<span class="dpc {dcls}" data-p="dpc|{esc(raw)}">{"+" if day_pct >= 0 else ""}{_inr(day_pct, 2)}%</span>'
             f'<span class="bar"><i class="{cls}" style="width:{width:.0f}%;{side}:0"></i></span></div>')
 
 
-def portfolio_snapshot(records, totals):
+def src_label(source):
+    """(badge text, badge class) describing the live-feed source."""
+    if source == "ws":
+        return "Live · WebSocket stream", "on"
+    if source == "poll":
+        return "Live · REST polling", "on"
+    return "Feed idle · market closed", "idle"
+
+
+def portfolio_snapshot(records, totals, source="off"):
+    _lb, _lb_cls = src_label(source)
     pnl = float(totals.get("pnl") or 0.0)
     pnl_pct = float(totals.get("pnl_pct") or 0.0)
     day = float(totals.get("day_pnl") or 0.0)
@@ -130,21 +177,22 @@ def portfolio_snapshot(records, totals):
     chips = "".join(_hold_chip(r) for r in records) or '<div class="hchip"><small>no holdings yet</small></div>'
     html = f"""
 <div class="snap surf">
+  <div class="live-badge {_lb_cls}" data-p="src">● {_lb}</div>
   <div class="stats">
     <div class="stat"><div class="stat-ico i-wallet"></div><div>
       <div class="stat-label">Invested</div>
       <div class="stat-value">{_count(totals.get("invested", 0), 0, RUPEE)}</div></div></div>
     <div class="stat"><div class="stat-ico i-coins"></div><div>
       <div class="stat-label">Current value</div>
-      <div class="stat-value">{_count(totals.get("current", 0), 0, RUPEE)}</div></div></div>
+      <div class="stat-value">{_count(totals.get("current", 0), 0, RUPEE, p="cur")}</div></div></div>
     <div class="stat"><div class="stat-ico i-trend"></div><div>
       <div class="stat-label">Total P&amp;L</div>
-      <div class="stat-value {pnl_cls}">{_count(abs(pnl), 0, RUPEE if pnl >= 0 else "-" + RUPEE)}</div>
-      <div class="stat-sub {pnl_cls}">{"+" if pnl_pct >= 0 else ""}{_num(pnl_pct, 2)}% all-time</div></div></div>
+      <div class="stat-value {pnl_cls}" data-p="pnlv">{_count(abs(pnl), 0, RUPEE if pnl >= 0 else "-" + RUPEE, p="pnl")}</div>
+      <div class="stat-sub {pnl_cls}" data-p="pnlp">{"+" if pnl_pct >= 0 else ""}{_inr(pnl_pct, 2)}% all-time</div></div></div>
     <div class="stat"><div class="stat-ico i-activity"></div><div>
       <div class="stat-label">Today</div>
-      <div class="stat-value {day_cls}">{_count(abs(day), 0, RUPEE if day >= 0 else "-" + RUPEE)}</div>
-      <div class="stat-sub {day_cls}">vs previous close</div></div></div>
+      <div class="stat-value {day_cls}" data-p="dayv">{_count(abs(day), 0, RUPEE if day >= 0 else "-" + RUPEE, p="day")}</div>
+      <div class="stat-sub {day_cls}" data-p="days">vs previous close</div></div></div>
   </div>
   <div class="chips">{chips}</div>
 </div>"""
@@ -170,3 +218,64 @@ def error_card(title, detail=""):
   <div><b>{esc(title)}</b><small>{esc(detail)}</small></div>
 </div>"""
     return html, _ERR_CSS, 96
+
+
+# ---------------------------------------------------------------- order ticket
+_TICKET_CSS = """
+.tkt{ padding:16px 18px 14px; animation:rise .5s var(--ease) both; }
+.tkt-head{ display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.tkt-title{ font-size:.7rem; font-weight:750; letter-spacing:.09em; text-transform:uppercase; color:var(--muted); }
+.tkt-side{ display:inline-flex; align-items:center; gap:8px; padding:6px 14px; border-radius:999px;
+  font-size:.84rem; font-weight:800; letter-spacing:.05em; }
+.tkt-side::before{ content:""; width:8px; height:8px; border-radius:50%; background:currentColor; }
+.tkt-side.buy{ color:var(--pos-ink); background:var(--posbg); }
+.tkt-side.sell{ color:var(--neg-ink); background:var(--negbg); }
+.tkt-sym{ font-size:1.55rem; font-weight:800; letter-spacing:-.02em; margin-top:10px; }
+.tkt-ex{ font-size:.64rem; font-weight:750; letter-spacing:.07em; color:var(--muted);
+  border:1px solid var(--line2); border-radius:6px; padding:3px 7px; margin-left:10px; vertical-align:middle; }
+.tkt-sub{ font-size:.78rem; color:var(--muted); font-weight:600; margin-top:3px; }
+.tkt-grid{ display:flex; flex-wrap:wrap; gap:8px 0; margin-top:13px; padding-top:12px; border-top:1px dashed var(--line); }
+.tkt-cell{ flex:1 1 130px; min-width:120px; padding:2px 14px; position:relative; }
+.tkt-cell + .tkt-cell::before{ content:""; position:absolute; left:0; top:15%; bottom:15%; border-left:2px dashed var(--line2); }
+.tkt-k{ font-size:.66rem; font-weight:700; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); }
+.tkt-v{ font-size:1rem; font-weight:800; margin-top:2px; }
+.tkt-v.buy{ color:var(--pos-ink); } .tkt-v.sell{ color:var(--neg-ink); }
+.tkt-wait{ margin-top:12px; font-size:.74rem; color:var(--warm-ink); font-weight:700;
+  display:flex; align-items:center; gap:8px; }
+.tkt-wait::before{ content:""; width:7px; height:7px; border-radius:50%; background:var(--warm);
+  box-shadow:0 0 0 0 rgba(245,158,11,.45); animation:tktPulse 2s ease-out infinite; }
+@keyframes tktPulse{ 0%{box-shadow:0 0 0 0 rgba(245,158,11,.4)} 70%,100%{box-shadow:0 0 0 8px rgba(245,158,11,0)} }
+"""
+
+
+def order_ticket(t):
+    """Confirmation card for a drafted order. Pure display - nothing has executed."""
+    side = "SELL" if str(t.get("side") or "").upper() == "SELL" else "BUY"
+    scls = side.lower()
+    qty = int(float(t.get("quantity") or 0))
+    otype = "LIMIT" if str(t.get("order_type") or "").upper() == "LIMIT" else "MARKET"
+    product = str(t.get("product") or "DELIVERY").upper()
+    price = float(t.get("price") or 0.0)
+    ltp = float(t.get("ltp") or 0.0)
+    eff = price if (otype == "LIMIT" and price > 0) else (ltp if ltp > 0 else 0.0)
+    est = qty * eff
+    type_txt = (f"Limit {RUPEE}{_inr(price, 2)}" if otype == "LIMIT"
+                else f"Market ~{RUPEE}{_inr(ltp, 2)}")
+    prod_txt = "Delivery · CNC" if product == "DELIVERY" else "Intraday · MIS"
+    html = f"""
+<div class="tkt surf">
+  <div class="tkt-head">
+    <div class="tkt-title">Order ticket · awaiting your confirmation</div>
+    <div class="tkt-side {scls}">{side}</div>
+  </div>
+  <div class="tkt-sym">{esc(t.get("symbol"))}<span class="tkt-ex">NSE</span></div>
+  <div class="tkt-sub">Drafted from live data · nothing executes until you press Confirm</div>
+  <div class="tkt-grid">
+    <div class="tkt-cell"><div class="tkt-k">Quantity</div><div class="tkt-v">{qty:,} shares</div></div>
+    <div class="tkt-cell"><div class="tkt-k">Order type</div><div class="tkt-v">{type_txt}</div></div>
+    <div class="tkt-cell"><div class="tkt-k">Product</div><div class="tkt-v">{prod_txt}</div></div>
+    <div class="tkt-cell"><div class="tkt-k">Est. value</div><div class="tkt-v {scls}">{RUPEE}{_inr(est, 0)}</div></div>
+  </div>
+  <div class="tkt-wait">Pending your review · real money</div>
+</div>"""
+    return html, _TICKET_CSS, 205

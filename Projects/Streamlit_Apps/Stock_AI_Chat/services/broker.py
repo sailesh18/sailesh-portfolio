@@ -54,6 +54,15 @@ class AngelBroker:
                 res = self.api.generateSession(
                     creds["client_id"], creds["pin"], pyotp.TOTP(creds["top_secret"]).now())
                 if res.get("status"):
+                    d = res.get("data") or {}
+                    jwt = str(d.get("jwtToken") or "")
+                    # stash websocket credentials for services/feed.py (SmartWebSocketV2)
+                    self.ws_creds = {
+                        "auth": jwt if jwt.startswith("Bearer") else "Bearer " + jwt,
+                        "api_key": creds["api_key"],
+                        "client": creds["client_id"],
+                        "feed_token": str(d.get("feedToken") or self.api.feed_token or ""),
+                    }
                     return
                 last_err = res.get("message", "login rejected")
             except Exception as exc:  # noqa: BLE001 - report the last raw error
@@ -147,6 +156,38 @@ class AngelBroker:
         for col in ("open", "high", "low", "close", "volume"):
             df[col] = pd.to_numeric(df[col], errors="coerce")
         return df
+
+    # ----------------------------------------------------------------- trading
+    def place_order(self, side, symbol, token, quantity, order_type="MARKET",
+                    price=0.0, product="DELIVERY"):
+        """Place a REAL order on Angel One (money moves when it fills).
+
+        side: 'BUY' | 'SELL'; order_type: 'MARKET' | 'LIMIT'; product: 'DELIVERY' (CNC)
+        | 'INTRADAY' (MIS). `price` is the limit price (ignored for MARKET).
+        Returns the Angel One order-id string; raises BrokerUnavailable on rejection.
+        Note: SmartConnect.placeOrder (smartapi-python 1.5+) takes ONE params dict
+        and returns only the orderid -- None when the API rejects the order.
+        """
+        side = "BUY" if str(side).upper() == "BUY" else "SELL"
+        orderid = self._call(self.api.placeOrder, {
+            "variety": "NORMAL",
+            "tradingsymbol": str(symbol),
+            "symboltoken": str(token),
+            "transactiontype": side,
+            "exchange": EXCHANGE,
+            "ordertype": str(order_type).upper(),
+            "producttype": str(product).upper(),
+            "duration": "DAY",
+            "price": float(price or 0.0),
+            "squareoff": 0,
+            "stoploss": 0,
+            "quantity": int(quantity),
+        })
+        if not orderid:
+            raise BrokerUnavailable(
+                "Angel One rejected the order (no order id returned). Check quantity, "
+                "margin and symbol, then try again.")
+        return str(orderid)
 
     # ------------------------------------------------------------- analytics
     @staticmethod

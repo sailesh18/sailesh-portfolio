@@ -11,6 +11,7 @@ Three layers (same architecture that ships reliably on Databricks Apps):
 Colour carries meaning: green = gains, red = losses, blue = brand/actions, teal = accent.
 Fonts are self-hosted from ./static/fonts (see .streamlit/config.toml).
 """
+import json
 import os
 
 import streamlit as st
@@ -240,6 +241,8 @@ h1,h2,h3,h4{ font-family:var(--ui); letter-spacing:-.015em; }
 @keyframes float{ 0%,100%{ transform:translateY(0) } 50%{ transform:translateY(-4px) } }
 @keyframes spin{ to{ transform:rotate(360deg) } }
 @keyframes fillbar{ from{ transform:scaleX(0) } to{ transform:scaleX(1) } }
+.fch{ animation:fch .9s var(--ease); }
+@keyframes fch{ 0%{ box-shadow:0 0 0 5px rgba(15,87,194,.22) } 100%{ box-shadow:0 0 0 0 rgba(15,87,194,0) } }
 @media (prefers-reduced-motion: reduce){
   *{ animation-duration:.001ms !important; animation-delay:0s !important; transition-duration:.001ms !important; }
 }
@@ -317,6 +320,43 @@ def render(body: str, height: int = 300, css: str = "", script: str = "", scroll
         f"<script>try{{{BASE_JS}\n{script}}}catch(err){{console.error(err)}}</script></body></html>"
     )
     _embed(doc, height, scrolling)
+
+
+_LIVE_BRIDGE_JS = r"""
+(function(){
+  try{
+    var data = __PAYLOAD__;
+    var D = window.parent.document;
+    var frames = [D.querySelector('iframe[data-live-snap]'), D.querySelector('iframe[data-live-top]')];
+    for (var i = 0; i < frames.length; i++){
+      var root = frames[i] && frames[i].contentDocument;
+      if (!root) continue;
+      for (var k in data){
+        var el = root.querySelector('[data-p="' + k + '"]');
+        if (!el) continue;
+        var v = data[k];
+        if (v.t && el.textContent !== v.t){
+          el.textContent = v.t;
+          el.classList.remove('fch'); void el.offsetWidth; el.classList.add('fch');
+        }
+        if (v.c && el.className !== v.c) el.className = v.c;
+      }
+    }
+  }catch(e){}
+})();
+"""
+
+
+def render_bridge(payload: dict) -> None:
+    """Zero-height component: patch live values into the marked iframes' DOM.
+
+    Called from an st.fragment every few seconds; patches text/class of [data-p]
+    elements inside the snapshot/topbar iframes (no re-render, no animation replay).
+    """
+    doc = ("<!doctype html><html><head><meta charset='utf-8'></head><body><script>"
+           + _LIVE_BRIDGE_JS.replace("__PAYLOAD__", json.dumps(payload))
+           + "</script></body></html>")
+    components.html(doc, height=0)
 
 
 def inject_global_css():

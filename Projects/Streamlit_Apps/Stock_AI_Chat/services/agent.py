@@ -37,6 +37,29 @@ TOOLS = [
                                       "months": {"type": "integer",
                                                  "description": "Look-back window in months (3-12); default 6"}},
                        "required": ["symbol"]}}},
+    {"type": "function", "function": {
+        "name": "draft_order",
+        "description": ("Draft a BUY/SELL order ticket for the user to review. This NEVER places "
+                        "the order - it only shows a confirmation card in the chat; execution "
+                        "happens solely if the user clicks Confirm on that card. Use it whenever "
+                        "the user asks you to buy or sell a stock, or accepts a pick you "
+                        "suggested: pull the live quote first, then draft with a sensible "
+                        "quantity (typically 1-5% of portfolio value unless the user specifies) "
+                        "and price (LIMIT near the LTP, or MARKET)."),
+        "parameters": {"type": "object",
+                       "properties": {
+                           "side": {"type": "string", "enum": ["BUY", "SELL"]},
+                           "symbol": {"type": "string",
+                                      "description": "Trading symbol, e.g. 'ONGC-EQ'"},
+                           "quantity": {"type": "integer",
+                                        "description": "Number of shares to trade"},
+                           "order_type": {"type": "string", "enum": ["MARKET", "LIMIT"],
+                                          "description": "Default MARKET"},
+                           "price": {"type": "number",
+                                     "description": "Limit price in INR (0 for MARKET orders)"},
+                           "product": {"type": "string", "enum": ["DELIVERY", "INTRADAY"],
+                                       "description": "Default DELIVERY"}},
+                       "required": ["side", "symbol", "quantity"]}}},
 ]
 
 
@@ -48,6 +71,8 @@ def tool_label(name, args):
         return f"Fetching live quote for {args.get('symbol', '?')}"
     if name == "get_history":
         return f"Pulling {args.get('months', 6)}-month history for {args.get('symbol', '?')}"
+    if name == "draft_order":
+        return f"Drafting {args.get('side', '?')} ticket for {args.get('symbol', '?')}"
     return f"Running {name}"
 
 

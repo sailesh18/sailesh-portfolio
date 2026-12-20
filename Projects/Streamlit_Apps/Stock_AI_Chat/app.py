@@ -12,11 +12,13 @@ from contextlib import contextmanager
 
 import streamlit as st
 
+from services import feed
 from services.agent import run_agent, tool_label
 from services.broker import AngelBroker, BrokerUnavailable
 from services.llm import CHAT_MODELS, ChatClient, build_messages
 from ui import views
-from ui.theme import inject_global_css, inject_parent_fx, inject_sidebar_state, render
+from ui.theme import (inject_global_css, inject_parent_fx, inject_sidebar_state,
+                      render, render_bridge)
 
 st.set_page_config(page_title="Stock AI - Portfolio Analyst", page_icon="📈", layout="wide")
 
@@ -24,7 +26,9 @@ WELCOME = (
     "**Hi, I'm your portfolio analyst.** I pull **live quotes, daily candles and your "
     "positions** from Angel One before answering, so every number is real.\n\n"
     "Try: *\"What should I buy today?\"* · *\"How is my portfolio doing?\"* · "
-    "*\"Deep dive on ONGC-EQ\"* · *\"Is ITC-EQ overbought?\"*"
+    "*\"Deep dive on ONGC-EQ\"* · *\"Is ITC-EQ overbought?\"* · "
+    "*\"Draft an order: buy 5 ONGC under ₹240\"* — I draft the ticket, "
+    "**you** confirm before anything executes."
 )
 
 DEFAULTS = {
@@ -58,6 +62,10 @@ QUICK = [
      "prompt": "Rank my holdings by risk (volatility, distance from 52-week high) and explain each briefly."},
     {"label": "🩺  ONGC-EQ deep dive",
      "prompt": "Give me a deep dive on ONGC-EQ: trend, technicals, my position and what to watch."},
+    {"label": "🧾  Draft a buy order",
+     "prompt": "I want to act on your analysis: pick the single best stock to buy today from my "
+               "holdings or the wider NSE market, size it sensibly (1-5% of my current portfolio "
+               "value), and draft the order ticket for my confirmation."},
 ]
 
 STOPWORDS = {
@@ -158,6 +166,41 @@ def run_tool(name, args):
             lines.append(f"your position: {int(float(held['quantity']))} sh @ avg "
                          f"{float(held['averageprice']):.2f}, P&L {float(held['pnl']):,.0f}")
         return "\n".join(lines)
+    if name == "draft_order":
+        sym, tok = _resolve_symbol(args.get("symbol", ""))
+        side = str(args.get("side") or "BUY").upper()
+        if side not in ("BUY", "SELL"):
+            raise ValueError("side must be BUY or SELL")
+        qty = int(float(args.get("quantity") or 0))
+        if qty <= 0:
+            raise ValueError("quantity must be a positive number of shares")
+        otype = "LIMIT" if str(args.get("order_type") or "").upper() == "LIMIT" else "MARKET"
+        product = "INTRADAY" if str(args.get("product") or "").upper() == "INTRADAY" else "DELIVERY"
+        q = get_broker().quote(sym, tok) or {}
+        ltp = float(q.get("ltp") or 0.0)
+        price = float(args.get("price") or 0.0)
+        if otype == "LIMIT" and price <= 0:
+            price = ltp
+        held = _held(sym)
+        held_qty = int(float(held["quantity"])) if held else 0
+        if side == "SELL" and product == "DELIVERY":
+            if held_qty <= 0:
+                raise ValueError(f"you do not hold {sym}; only an INTRADAY (MIS) sell "
+                                 "can be drafted for it")
+            qty = min(qty, held_qty)   # a CNC sell can never exceed the held quantity
+        # Store the ticket for the UI confirmation gate. NOTHING is placed here.
+        st.session_state["order_ticket"] = {
+            "side": side, "symbol": sym, "token": str(tok), "quantity": qty,
+            "order_type": otype, "price": round(price, 2), "product": product,
+            "ltp": ltp, "status": "awaiting",
+        }
+        return json.dumps({
+            "drafted": True, "symbol": sym, "side": side, "quantity": qty,
+            "order_type": otype, "price": round(price, 2), "product": product, "ltp": ltp,
+            "note": ("Ticket card created for the user. The order has NOT been placed - it "
+                     "executes only if the user presses Confirm on the card. Say it awaits "
+                     "their confirmation."),
+        })
     raise ValueError(f"Unknown tool '{name}'.")
 
 
@@ -246,6 +289,64 @@ def group(key, title, expanded=True):
             yield
 
 
+# ----------------------------------------------------------------- live feed
+_MARK_SNAP = "window.frameElement&&window.frameElement.setAttribute('data-live-snap','1')"
+_MARK_TOP = "window.frameElement&&window.frameElement.setAttribute('data-live-top','1')"
+
+
+def _live_payload(snap, lr, lt):
+    """{data-p key: {text/class}} patches for the snapshot + topbar iframes."""
+    R = views.RUPEE
+    src = (snap or {}).get("source") or "off"
+    label, badge_cls = views.src_label(src)
+    out = {"src": {"t": "● " + label, "c": f"live-badge {badge_cls}"}}
+    out["cur"] = {"t": R + views._inr(float(lt.get("current") or 0.0), 0)}
+    pnl = float(lt.get("pnl") or 0.0)
+    pnl_pct = float(lt.get("pnl_pct") or 0.0)
+    out["pnl"] = {"t": (R if pnl >= 0 else "-" + R) + views._inr(abs(pnl), 0)}
+    out["pnlv"] = {"c": "stat-value " + ("pos" if pnl >= 0 else "neg")}
+    out["pnlp"] = {"t": f"{'+' if pnl_pct >= 0 else ''}{views._inr(pnl_pct, 2)}% all-time",
+                   "c": "stat-sub " + ("pos" if pnl_pct >= 0 else "neg")}
+    day = float(lt.get("day_pnl") or 0.0)
+    out["day"] = {"t": (R if day >= 0 else "-" + R) + views._inr(abs(day), 0)}
+    out["dayv"] = {"c": "stat-value " + ("pos" if day >= 0 else "neg")}
+    out["days"] = {"c": "stat-sub " + ("pos" if day >= 0 else "neg")}
+    for r in lr:
+        sym = str(r.get("tradingsymbol") or "")
+        if not sym:
+            continue
+        p = float(r.get("pnl_pct") or 0.0)
+        d = float(r.get("day_pct") or 0.0)
+        out[f"ltp|{sym}"] = {"t": R + views._inr(r.get("ltp") or 0, 2)}
+        out[f"pnlc|{sym}"] = {"t": ("+" if p >= 0 else "") + views._inr(p, 1) + "%",
+                              "c": "pnl " + ("pos" if p >= 0 else "neg")}
+        out[f"dpc|{sym}"] = {"t": ("+" if d >= 0 else "") + views._inr(d, 2) + "%",
+                             "c": "dpc " + ("pos" if d >= 0 else "neg")}
+    if src == "ws":
+        mkt_txt = "NSE · Streaming"
+    elif src == "poll":
+        mkt_txt = "NSE · Polling"
+    else:
+        mkt_txt = "NSE · " + ("Open" if market_open() else "Closed")
+    dot = "pos" if src in ("ws", "poll") else ("pos" if market_open() else "mut")
+    out["mkt"] = {"t": mkt_txt}
+    out["mktdot"] = {"c": f"dot {dot}"}
+    return out
+
+
+@st.fragment(run_every=5)
+def live_bridge():
+    """Every 5s: patch streamed LTPs into the already-rendered iframes (zero-height)."""
+    if not broker_ok:
+        return
+    try:
+        snap = feed.live_snapshot()
+        lr, lt = feed.merge_live(records, totals, snap)
+        render_bridge(_live_payload(snap, lr, lt))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # ----------------------------------------------------------------- data (before UI)
 inject_global_css()
 inject_parent_fx()
@@ -261,6 +362,16 @@ except BrokerUnavailable as exc:
     broker_ok, broker_err = False, str(exc)
 except Exception as exc:  # noqa: BLE001
     broker_ok, broker_err = False, f"Unexpected error while loading holdings: {exc}"
+
+# live tick stream: WebSocket LTP feed for every holding (REST-poll fallback)
+_snap = {"source": "off", "ticks": {}, "last_tick": 0.0}
+if broker_ok and records:
+    try:
+        feed.ensure_feed(get_broker(), records)
+        _snap = feed.live_snapshot()
+        records, totals = feed.merge_live(records, totals, _snap)
+    except Exception:  # noqa: BLE001 - the feed must never break the page
+        pass
 
 # ----------------------------------------------------------------- sidebar
 with st.sidebar:
@@ -306,12 +417,15 @@ with st.sidebar:
 
 # ----------------------------------------------------------------- canvas
 model_label = st.session_state["custom_model"].strip() or st.session_state["model"]
-html, css = views.topbar(model_label=model_label, connected=broker_ok, market_open=mkt)
-render(html, height=92, css=css)
+html, css = views.topbar(model_label=model_label, connected=broker_ok, market_open=mkt,
+                         source=_snap.get("source", "off"))
+render(html, height=92, css=css, script=_MARK_TOP)
 
 if broker_ok:
-    html, css, height = views.portfolio_snapshot(records, totals)
-    render(html, height=height, css=css)
+    html, css, height = views.portfolio_snapshot(records, totals,
+                                                 source=_snap.get("source", "off"))
+    render(html, height=height, css=css, script=_MARK_SNAP)
+    live_bridge()
 else:
     html, css, height = views.error_card("Angel One data unavailable", broker_err)
     render(html, height=height, css=css)
@@ -320,6 +434,69 @@ else:
 for msg in st.session_state["messages"]:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
+
+
+def _render_order_gate():
+    """The drafted-order confirmation card: NOTHING reaches Angel One until the
+    user ticks the acknowledgement and presses Confirm."""
+    ticket = st.session_state.get("order_ticket")
+    if not ticket or ticket.get("status") != "awaiting":
+        return
+    R = views.RUPEE
+    html, css, height = views.order_ticket(ticket)
+    render(html, height=height, css=css)
+    if ticket.get("error"):
+        st.error(f"Order NOT placed: {ticket['error']}")
+    st.markdown('<div style="font-size:.78rem;color:var(--muted);font-weight:600;'
+                'padding:1px 4px 8px;">⚠️ <b style="color:var(--text)">Real money.</b> '
+                'Confirming sends this order to Angel One on your live account; '
+                'Cancel discards it.</div>', unsafe_allow_html=True)
+    ack = st.checkbox("I reviewed this ticket — placing it will move real money",
+                      key="order_ack")
+    gate = st.columns(2)
+    confirmed = gate[0].button(
+        f"Confirm · {ticket['side']} {int(ticket['quantity'])} {ticket['symbol']}",
+        disabled=not ack, type="primary", use_container_width=True)
+    cancelled = gate[1].button("Cancel ticket", use_container_width=True)
+    if confirmed:
+        if not market_open():
+            st.session_state["order_ticket"]["error"] = (
+                "NSE cash market is closed (Mon–Fri, 9:15–15:30 IST). "
+                "Retry during market hours.")
+        else:
+            try:
+                with st.spinner("Placing order on Angel One…"):
+                    oid = get_broker().place_order(
+                        ticket["side"], ticket["symbol"], ticket["token"], ticket["quantity"],
+                        ticket["order_type"], ticket["price"], ticket["product"])
+                oid = str(oid)
+                px = (f"LIMIT {R}{float(ticket['price']):,.2f}" if ticket["order_type"] == "LIMIT"
+                      else f"MARKET (~{R}{float(ticket['ltp'] or 0):,.2f})")
+                st.session_state["messages"].append({
+                    "role": "assistant",
+                    "content": (f"✅ **Order placed** — {ticket['side']} "
+                                f"{int(ticket['quantity'])} {ticket['symbol']} · "
+                                f"{ticket['product']} · {px} · Angel One order ID `{oid}`. "
+                                "Holdings will refresh in a moment.")})
+                st.session_state["order_ticket"] = None
+                st.cache_data.clear()
+                try:
+                    load_holdings()
+                except Exception:  # noqa: BLE001 - snapshot refresh is best-effort
+                    pass
+            except Exception as exc:  # noqa: BLE001 - keep the ticket, show the error
+                st.session_state["order_ticket"]["error"] = str(exc)[:300]
+        st.rerun()
+    if cancelled:
+        st.session_state["messages"].append({
+            "role": "assistant",
+            "content": (f"🚫 Order ticket cancelled — {ticket['side']} "
+                        f"{int(ticket['quantity'])} {ticket['symbol']}. Nothing was placed.")})
+        st.session_state["order_ticket"] = None
+        st.rerun()
+
+
+_render_order_gate()
 
 prompt = st.chat_input("Ask about any NSE stock or your portfolio…")
 if not prompt:
@@ -333,7 +510,9 @@ if prompt:
         st.markdown(prompt)
 
     with st.spinner("Reading live data from Angel One…"):
-        context_md = build_context(prompt, records, totals)
+        lr, lt = ((records, totals) if not broker_ok else
+                  feed.merge_live(records, totals, feed.live_snapshot()))
+        context_md = build_context(prompt, lr, lt)
     client = ChatClient(active_service())
     messages = build_messages(st.session_state["messages"], context_md,
                               persona=st.session_state["persona"])
@@ -393,3 +572,6 @@ if prompt:
                 st.markdown(reply)
     st.session_state["messages"].append(
         {"role": "assistant", "content": reply or "_(no response from the model)_"})
+    # The gate renders here too so a ticket drafted in THIS run shows immediately
+    # (the pre-chat-input call above ran before the draft existed).
+    _render_order_gate()
