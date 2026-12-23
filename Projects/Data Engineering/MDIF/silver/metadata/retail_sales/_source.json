@@ -1,0 +1,15 @@
+{
+  "source_name": "retail_sales",
+  "bronze": {
+    "raw_trusted_volume": "/Volumes/workspace/default/mdif_bronze_raw_trusted"
+  },
+  "targets": {
+    "catalog": "workspace",
+    "schema": "mdif_silver"
+  },
+  "audit": {
+    "table": "workspace.mdif_audit.mdif_ingestion_audit"
+  },
+  "schedule": null,
+  "max_concurrency": 4
+}

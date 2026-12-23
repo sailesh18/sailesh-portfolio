@@ -1,16 +1,22 @@
 """Ontology Manager - visual knowledge-base designer -> topic-routed business agent.
 
-Two tabs:
-  Designer  draw the knowledge graph: topic nodes (knowledge levels) and agent-instruction
-            nodes, link them into a hierarchy, attach documents to any node. Everything
-            persists in the Unity Catalog volume and is embedded as you build.
-  Chat      ask the business agent; the router picks a topic, walks down the graph and
-            every doc under it is given to the LLM - shown live next to the answer
+Four tabs:
+  Designer    draw the knowledge graph: topic nodes (knowledge levels) and agent-instruction
+              nodes, link them into a hierarchy, attach documents to any node. Everything
+              persists in the Unity Catalog volume and is embedded as you build.
+  Chat        ask the business agent; the router picks a topic, walks down the graph and
+              every doc under it is given to the LLM - shown live next to the answer
+  Routing lab type a test question and see which branch the router picks and WHY - the
+              blend arithmetic, the runner-ups it beat. No LLM answer, just the decision.
+  Health      one-click checkup: broken links, orphan docs, missing descriptions and
+              embeddings, near-duplicate documents, oversized branches - reported,
+              never auto-fixed.
 
 The knowledge base persists in the Unity Catalog volume workspace.default.ontology_store;
 embeddings + chat run through Unity Gateway model services with the app's own identity.
 """
 import base64
+import time
 from contextlib import contextmanager
 
 import requests
@@ -19,7 +25,8 @@ import streamlit as st
 from ontology.embeddings import DatabricksEmbedder
 from ontology.llm import CHAT_MODELS, ChatClient
 from ontology.parser import ensure_doc_subtopics, parse_file
-from ontology.router import route, same_branch
+from ontology.health import scan_kb
+from ontology.router import explain_route, route, same_branch
 from ontology.store import KBStore
 from ui import views
 from ui.designer import build_snapshot, designer_canvas, parse_designer_sync, render_sync_anchor
@@ -81,7 +88,8 @@ _ontology = st.session_state.ontology_id
 def _clear_kb_caches():
     """Ontology switched: drop the cached graph, chat and designer state."""
     for _k in ("kb", "chat_history", "designer_canvas_doc", "designer_doc_kbrev",
-               "designer_snap", "designer_snap_rev", "designer_sync_last", "designer_from_canvas"):
+               "designer_snap", "designer_snap_rev", "designer_sync_last", "designer_from_canvas",
+               "lab_trace", "health_report", "health_rev"):
         st.session_state.pop(_k, None)
     st.session_state["kb_rev"] = 0
 
@@ -148,6 +156,10 @@ def delete_node(kb_, tid):
             other["parent"] = parent
     kb_["topics"].pop(tid, None)
     kb_.get("layout", {}).pop(tid, None)
+    for _g in kb_.get("groups") or []:
+        if tid in (_g.get("members") or []):
+            _g["members"] = [m for m in _g["members"] if m != tid]
+    kb_["groups"] = [g for g in (kb_.get("groups") or []) if g.get("members")]
 
 
 def break_cycles(kb_):
@@ -208,6 +220,39 @@ def apply_designer_sync(payload):
         if p is not None and p not in kb["topics"]:
             t["parent"] = None
     break_cycles(kb)
+    # named groups are a visual layer: stored in kb["groups"], never touching parents
+    groups = payload.get("groups")
+    if isinstance(groups, list):
+        _clean = []
+        for g in groups:
+            if not isinstance(g, dict):
+                continue
+            _gid = str(g.get("id") or "").strip()[:40]
+            _gname = str(g.get("name") or "").strip()[:80]
+            if not _gid or not _gname:
+                continue
+            _mem = [m for m in dict.fromkeys(str(m) for m in (g.get("members") or []))
+                    if m in kb["topics"]]
+            _clean.append({"id": _gid, "name": _gname,
+                           "color": str(g.get("color") or "#8b5cf6")[:24], "members": _mem})
+        kb["groups"] = _clean
+    elif kb.get("groups") is None:
+        kb["groups"] = []
+    # related-knowledge links are a SECOND link layer, never parent edges: the canvas
+    # sends the FULL relates list, so a topic missing from it loses its related entries
+    relates = payload.get("relates")
+    if isinstance(relates, list):
+        _rel = {}
+        for r in relates:
+            if not isinstance(r, dict):
+                continue
+            _rf, _rt = str(r.get("from") or ""), str(r.get("to") or "")
+            if _rf in kb["topics"] and _rt in kb["topics"] and _rf != _rt:
+                _list = _rel.setdefault(_rf, [])
+                if _rt not in _list:
+                    _list.append(_rt)
+        for tid, t in kb["topics"].items():
+            t["related"] = _rel.get(tid, [])
     reembed = [i for i in dict.fromkeys(reembed)
                if kb["topics"].get(i, {}).get("embedding") is None
                and kb["topics"].get(i, {}).get("kind") != "instructions"]
@@ -225,16 +270,34 @@ def apply_designer_sync(payload):
     if isinstance(ed, dict) and ed.get("id") in kb["docs"]:
         doc = kb["docs"][ed["id"]]
         new_title = (ed.get("title") or "").strip()
-        if new_title:
-            doc["title"] = new_title
-        new_content = ed.get("content") or ""
-        if new_content.strip() and new_content != doc.get("content"):
-            doc["content"] = new_content[:60000]
+        new_content = (ed.get("content") or "")[:60000]
+        old_title, old_content = doc.get("title") or "", (doc.get("content") or "")[:60000]
+        if ed.get("restore"):
+            # version restore: bring the snapshot back, drop it from history, and keep
+            # the text it replaces so even a restore can be undone
+            hist = [h for h in (doc.get("history") or [])
+                    if (h.get("content") or "")[:60000] != new_content]
+            if old_content.strip() and old_content != new_content:
+                hist.insert(0, {"title": old_title, "content": old_content, "ts": time.time()})
+            doc["history"] = hist[:10]
+            doc["title"], doc["content"] = new_title or old_title, new_content
+        elif new_title != old_title or (new_content.strip() and new_content != old_content):
+            # an edit snapshots the replaced text as a restorable version
+            if old_content.strip() or old_title:
+                hist = doc.setdefault("history", [])
+                hist.insert(0, {"title": old_title, "content": old_content, "ts": time.time()})
+                del hist[10:]
+            if new_title:
+                doc["title"] = new_title
+            if new_content.strip():
+                doc["content"] = new_content
+        if doc.get("title") != old_title or doc.get("content") != old_content:
+            doc["chars"] = len(doc.get("content") or "")
             try:
                 embs = embedder.fit_transform([f"{doc['title']}\n{doc['content'][:4000]}"])
                 doc["embedding"] = embs[0].tolist()
             except Exception as err:
-                st.toast(f"Could not re-embed the edited document: {err}")
+                st.toast(f"Could not re-embed the document: {err}")
     for f in payload.get("files") or []:
         _fname = f.get("name") or "upload.bin"
         try:
@@ -390,12 +453,12 @@ def build_messages(kb_, res, history, prompt, grounded):
 
 
 # ------------------------------------------------------------------------- tabs
-tab_design, tab_chat = st.tabs(["Designer", "Chat"])
+tab_design, tab_chat, tab_lab, tab_health = st.tabs(["Designer", "Chat", "Routing lab", "Health"])
 
 if store_error:
     _err = ("Grant the ontology-manager app service principal READ/WRITE VOLUME on "
             f"workspace.default.ontology_store, then reload. ({store_error})")
-    for t in (tab_design, tab_chat):
+    for t in (tab_design, tab_chat, tab_lab, tab_health):
         with t:
             views.error_card("Knowledge store unreachable", _err)
     st.stop()
@@ -418,9 +481,6 @@ with tab_design:
             except Exception as e:
                 st.error(f"Could not apply the canvas change: {e}")
 
-    st.caption("Build the graph: click a node type on the left to add it · drag a node's right dot onto another "
-               "node to link it underneath · hover a wire and click its ✕ (or click the wire) to break the link · "
-               "click a node to rename, describe or attach documents · instruction nodes become the agent's system prompt.")
     _snap = st.session_state.get("designer_snap")
     if _snap is None or st.session_state.get("designer_snap_rev") != st.session_state.get("kb_rev", 0):
         _snap = build_snapshot(kb if kb else {"topics": {}, "docs": {}, "layout": {}})
@@ -453,7 +513,8 @@ with tab_chat:
                 st.error(f"Embedding the query failed (HTTP {code}). Grant the app identity EXECUTE on the embedding "
                          "model service, or set a custom one in the sidebar Embeddings group.")
                 st.stop()
-            res = route(kb, q_emb, float(sget("min_sim")), int(sget("max_docs")))
+            res = route(kb, q_emb, float(sget("min_sim")), int(sget("max_docs")),
+                        q_text=prompt)
             # keep the landscape context alive across the turns of ONE ongoing request:
             # short follow-ups ("my username is X", "the workspace is edu") score far
             # below any useful similarity floor, so the landscape docs routed on the
@@ -501,3 +562,59 @@ with tab_chat:
                              "on it, then put its full name under 'Custom model service' in the sidebar.")
                 else:
                     st.error(f"Chat request failed (HTTP {code}): {e}")
+
+
+# ------------------------------------------------------------------------- routing lab
+with tab_lab:
+    if not n_docs:
+        views.empty_card("Nothing to route yet",
+                         "Attach documents to topics in the Designer tab first - the lab shows exactly how a "
+                         "question walks the graph to its documents.", icon="route", col="#0d9488")
+    else:
+        _lq = st.text_input("Test question", key="lab_q",
+                            placeholder="Ask exactly what a user would ask - no answer is generated, only the routing decision.")
+        if st.button("Trace the routing", key="lab_go", use_container_width=True):
+            if (_lq or "").strip():
+                try:
+                    _qemb = embedder.transform_query(_lq.strip())
+                    st.session_state["lab_trace"] = {
+                        "q": _lq.strip(), "rev": st.session_state.get("kb_rev", 0),
+                        "expl": explain_route(kb, _qemb, float(sget("min_sim")), int(sget("max_docs")),
+                                              q_text=_lq.strip())}
+                except requests.HTTPError as e:
+                    _code = getattr(e.response, "status_code", "?")
+                    st.error(f"Embedding the test question failed (HTTP {_code}). Grant the app identity EXECUTE "
+                             "on the embedding model service, or set a custom one in the sidebar.")
+                except Exception as e:
+                    st.error(f"The routing trace failed: {e}")
+        _trace = st.session_state.get("lab_trace")
+        if _trace:
+            if _trace.get("rev") != st.session_state.get("kb_rev", 0):
+                st.info("The knowledge base changed since this trace - run it again for fresh routing.")
+            views.lab_view(_trace["q"], _trace["expl"], kb)
+            views.routing_view(_trace["expl"]["result"], kb)
+        else:
+            views.empty_card("Routing lab",
+                             "Type a question and trace it: the winning branch, the blend arithmetic behind "
+                             "the choice and the runner-ups it beat - without calling the chat model.",
+                             icon="route", col="#0d9488")
+
+
+# ------------------------------------------------------------------------- health checkup
+with tab_health:
+    if st.button("Run the checkup", key="health_go", use_container_width=True):
+        try:
+            st.session_state["health_report"] = scan_kb(kb)
+            st.session_state["health_rev"] = st.session_state.get("kb_rev", 0)
+        except Exception as e:
+            st.error(f"The checkup failed: {e}")
+    _rep = st.session_state.get("health_report")
+    if _rep is None:
+        views.empty_card("Knowledge base checkup",
+                         "One click scans for broken links, orphan documents, missing descriptions and "
+                         "embeddings, near-duplicate documents and oversized branches - reported, never "
+                         "auto-fixed.", icon="activity", col="#0d9488")
+    else:
+        if st.session_state.get("health_rev") != st.session_state.get("kb_rev", 0):
+            st.info("The knowledge base changed since the last checkup - run it again for fresh results.")
+        views.health_view(_rep)

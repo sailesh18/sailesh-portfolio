@@ -34,7 +34,7 @@ SUGGESTIONS = ["Why repeat text between pieces?", "What is BM25?", "How does RRF
 DEFAULTS = {"src": "Sample text", "chunk_method": "fixed", "chunk_size": 400, "overlap": 80,
             "sent_overlap": 1, "break_pct": 20, "backend": "qwen3-embedding",
             "mode": "Keyword (BM25)", "top_k": 3, "rrf_k": 60, "query": "",
-            "chat_model": "llama-3-3-70b", "chat_custom": "", "ctx_k": 4, "grounded": False}
+            "chat_model": "llama-3-3-70b", "chat_custom": "", "ctx_k": 6, "grounded": False}
 CHUNK_SHORT = {"fixed": "Fixed", "sentence": "Sent", "paragraph": "Para", "recursive": "Recur", "semantic": "Sem"}
 PILL_MODE = {"Keyword": "BM25", "Semantic": "Cosine", "Hybrid": "RRF"}
 LOCAL_DEFAULT = ("overlap", "sent_overlap", "break_pct")   # conditional sliders: default comes from value=, not session_state
@@ -281,11 +281,23 @@ with tab_chat:
         # the chunks that will be pasted into the prompt: top hybrid (RRF) hits, same ranking as Ask & Retrieve
         res_c = hybrid.search(prompt)
         order_c = np.argsort(-res_c["rrf"])[:ctx_k]
-        entries = [{
-            "rank": r + 1, "id": int(i), "score": f"{float(res_c['rrf'][i]):.3f}",
-            "preview": texts[int(i)][:110] + ("..." if len(texts[int(i)]) > 110 else ""),
-            "text": texts[int(i)],
-        } for r, i in enumerate(order_c)]
+        entries = []
+        for r, i in enumerate(order_c):
+            i = int(i)
+            kw_r = int(res_c["kw_rank"][i]) if res_c["kw_scores"][i] > 0 else None
+            sem_r = int(res_c["sem_rank"][i])
+            score = f"{float(res_c['rrf'][i]):.5f}"
+            # tooltip explaining the number: RRF fuses RANKS, so with k=60 the top chunks all sit near 1/61 = 0.016
+            tip = (f"RRF score {score} = "
+                   + (f"1/({rrf_k} + BM25 rank {kw_r})" if kw_r is not None else "0 (no query word in this chunk)")
+                   + f" + 1/({rrf_k} + cosine rank {sem_r})"
+                   + ". Hybrid search fuses the two rankings' RANKS, not raw scores, so with k = "
+                   + f"{rrf_k} the top chunks all score close to 1/61 = 0.016 — the ordering is the signal, not the value.")
+            entries.append({
+                "rank": r + 1, "id": i, "score": score, "tip": tip,
+                "preview": texts[i][:110] + ("..." if len(texts[i]) > 110 else ""),
+                "text": texts[i],
+            })
         context_block = "\n\n".join(f"[Chunk {e['id']} | RRF {e['score']}]\n{e['text']}" for e in entries)
 
         system = ("You are a retrieval-augmented assistant demo. Below are the chunks of the user's document that a "
@@ -305,7 +317,7 @@ with tab_chat:
                 answer = ""
                 with st.spinner("Thinking... (large models can take ~30s for the first token)"):
                     box = st.empty()
-                    for delta in client.stream(messages):
+                    for delta in client.stream(messages, temperature=0.1):  # low temp: grounded answers stay reproducible across retries
                         answer += delta
                         box.markdown(answer + " ▌")
                     box.markdown(answer or "*(the model returned an empty answer — try again or pick another chat model)*")

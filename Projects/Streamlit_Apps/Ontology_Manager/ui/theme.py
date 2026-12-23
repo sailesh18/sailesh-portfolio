@@ -246,7 +246,7 @@ body:has([data-testid="stSidebar"][data-collapsed="true"]) .block-container{ mar
   *{ animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
   #app-glow{ display:none; }
 }
-""".replace("__ICON1__", mask_url("upload")).replace("__ICON2__", mask_url("share-2")).replace("__ICON3__", mask_url("bot")).replace("__ICON4__", mask_url("workflow")).replace("__ICON5__", mask_url("message-circle")).replace("__ICONPANEL__", mask_url("panel-left"))
+""".replace("__ICON1__", mask_url("share-2")).replace("__ICON2__", mask_url("message-circle")).replace("__ICON3__", mask_url("route")).replace("__ICON4__", mask_url("activity")).replace("__ICON5__", mask_url("workflow")).replace("__ICONPANEL__", mask_url("panel-left"))
 
 # ----------------------------------------------------------------------------- iframe base
 BASE_CSS = TOKENS + """

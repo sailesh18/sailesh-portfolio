@@ -1,0 +1,19 @@
+{
+  "source_name": "<source>",
+  "source_type": "csv",
+  "connection": {
+    "path": "/Volumes/<catalog>/<schema>/<volume>",
+    "options": {}
+  },
+  "landing": {
+    "volume": "/Volumes/workspace/default/mdif_bronze_landing"
+  },
+  "raw_trusted": {
+    "volume": "/Volumes/workspace/default/mdif_bronze_raw_trusted"
+  },
+  "audit": {
+    "table": "workspace.mdif_audit.mdif_ingestion_audit"
+  },
+  "schedule": null,
+  "max_concurrency": 4
+}

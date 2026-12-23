@@ -1,0 +1,28 @@
+{
+  "table_name": "customers",
+  "enabled": true,
+  "source": {
+    "path": "retail/customers.csv",
+    "format": "csv",
+    "options": { "header": true },
+    "incremental": {
+      "enabled": false,
+      "watermark_column": null
+    }
+  },
+  "landing": {
+    "enabled": true,
+    "write_mode": "append"
+  },
+  "raw_trusted": {
+    "enabled": true,
+    "standardize_columns": true,
+    "trim_strings": true,
+    "column_casts": {
+      "signup_date": "date"
+    },
+    "primary_keys": ["customer_id"],
+    "dedupe": true,
+    "write_mode": "merge"
+  }
+}

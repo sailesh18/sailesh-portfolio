@@ -1012,7 +1012,7 @@ def chat_context(entries, model_label):
     .cd > summary::-webkit-details-marker{ display:none; } .cd > summary:hover{ background:var(--surface2); }
     .rk{ flex:none; min-width:70px; text-align:center; font:800 11px var(--ui); padding:4px 8px; border-radius:999px; background:color-mix(in srgb, var(--hyb) 14%, #fff); color:var(--hyb-ink); }
     .pv{ flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12.5px; color:var(--text); }
-    .sc{ flex:none; font:700 11.5px var(--ui); color:var(--muted); font-variant-numeric:tabular-nums; }
+    .sc{ flex:none; font:700 11.5px var(--ui); color:var(--muted); font-variant-numeric:tabular-nums; cursor:help; border-bottom:1px dotted currentColor; }
     .ar{ flex:none; width:8px; height:8px; border-right:2px solid var(--muted); border-bottom:2px solid var(--muted); transform:rotate(45deg) translate(-1px,-1px); transition:transform .3s var(--spring); }
     .cd[open] > summary .ar{ transform:rotate(225deg) translate(-2px,-2px); }
     .cd[open] > summary{ background:var(--surface2); }
@@ -1027,7 +1027,7 @@ def chat_context(entries, model_label):
         body.append(
             f'<details class="cd" style="animation-delay:{e["rank"] * 90}ms">'
             f'<summary><span class="rk">Chunk {e["id"]}</span><span class="pv">{H.escape(e["preview"])}</span>'
-            f'<span class="sc">{e["score"]}</span><span class="ar"></span></summary>'
+            f'<span class="sc" title="{H.escape(e.get("tip", "RRF score of this chunk"))}">{e["score"]}</span><span class="ar"></span></summary>'
             f'<div class="tx">{H.escape(e["text"])}</div></details>'
         )
     body.append("</div>")

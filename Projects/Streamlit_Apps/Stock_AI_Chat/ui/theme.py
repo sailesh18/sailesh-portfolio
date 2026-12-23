@@ -17,7 +17,7 @@ import os
 import streamlit as st
 import streamlit.components.v1 as components
 
-from .icons import mask_url
+from .icons import _P
 
 FONT_FACE = """
 @font-face{font-family:'Plus Jakarta Sans';src:url('/app/static/fonts/plus-jakarta-sans-latin-wght-normal.woff2') format('woff2');font-weight:200 800;font-style:normal;font-display:swap}
@@ -59,11 +59,30 @@ h1,h2,h3,h4{ letter-spacing:-.015em !important; color:var(--text); }
   animation:mktDrift 26s ease-in-out infinite alternate; }
 @keyframes mktDrift{ to{ transform:translate3d(22px,-18px,0) scale(1.05) } }
 
-/* zero out the native header strip (the blank space above the topbar);
-   stays in the DOM (and clickable for the sidebar expand control) at zero height */
-header[data-testid="stHeader"]{ height:0 !important; min-height:0 !important; padding:0 !important;
-  visibility:hidden; pointer-events:none; overflow:visible; }
-header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visible; pointer-events:auto; }
+/* the native header strip is zero-height and invisible, but Streamlit mounts the
+   sidebar-expand button inside it when the sidebar is collapsed - surface ONLY that
+   button, pinned to the viewport as the icon that reopens the sidebar
+   (pattern proven against the Streamlit 1.68 bundle, same as Ontology Manager) */
+header[data-testid="stHeader"]{ display:block !important; height:0 !important; min-height:0 !important;
+  background:transparent !important; box-shadow:none !important; border:0 !important;
+  overflow:visible !important; pointer-events:none; z-index:1002 !important; }
+header[data-testid="stHeader"] > *{ visibility:hidden; }
+[data-testid="stExpandSidebarButton"]{ visibility:visible !important; pointer-events:auto !important;
+  position:fixed; top:10px; left:8px; width:40px; height:40px; padding:0 !important; border-radius:12px;
+  background:#fff; border:1px solid var(--line); box-shadow:var(--sh); z-index:1001;
+  display:inline-flex; align-items:center; justify-content:center;
+  transition:transform .3s var(--spring), border-color .25s; }
+[data-testid="stExpandSidebarButton"]:hover{ transform:scale(1.06); border-color:var(--ink); }
+[data-testid="stExpandSidebarButton"] *{ display:none !important; }
+/* icon as a pure-CSS chevron (a mask with an SVG data-URI failed to apply here) */
+[data-testid="stExpandSidebarButton"]::before{ content:""; width:11px; height:11px;
+  border-top:2.5px solid var(--ink); border-right:2.5px solid var(--ink);
+  transform:rotate(45deg); transition:transform .3s var(--spring); }
+[data-testid="stExpandSidebarButton"]:hover::before{ transform:rotate(45deg) translateX(2px); }
+/* the native chip doubles as the rail's top "open" control - it stays visible and
+   carries Streamlit's own click handler (the one interaction guaranteed to work) */
+/* zero-height fx/bridge embeds must run but never show (their 'st.iframe' chip leaks onto the page) */
+.st-key-pfhost, .st-key-lbhost{ display:none !important; }
 .block-container{ padding:.6rem 2rem 3rem !important; max-width:1400px; }
 [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"]{ gap:.7rem; }
 
@@ -72,8 +91,8 @@ header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visi
 @keyframes mktIn{ from{opacity:0; transform:translateY(12px) scale(.995)} to{opacity:1; transform:none} }
 
 /* ---------------------------------------------------------- sidebar geometry */
-[data-testid="stSidebar"]{ background:#fbfcfe; border-right:1px solid var(--line); }
-[data-testid="stSidebar"][aria-expanded="true"]{ width:296px !important; min-width:296px !important; max-width:296px !important; }
+[data-testid="stSidebar"]{ background:#fbfcfe; border-right:1px solid var(--line); padding-top:0 !important; }
+[data-testid="stSidebar"][data-collapsed="false"]{ width:296px !important; min-width:296px !important; max-width:296px !important; }
 [data-testid="stSidebarHeader"]{ padding:6px 10px 2px 12px !important; min-height:0 !important; align-items:center; margin-bottom:0; }
 [data-testid="stSidebarContent"]{ padding:0 !important; }
 [data-testid="stSidebarUserContent"]{ padding:0 14px 0 !important; }
@@ -81,27 +100,48 @@ header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visi
 .sb-label{ font-size:12px; font-weight:700; color:var(--muted); padding:2px 10px 8px; letter-spacing:.06em; text-transform:uppercase; }
 .sb-updated{ font-size:11px; color:var(--muted); text-align:center; padding:2px 0 6px; opacity:.85; }
 
-/* custom animated sidebar toggle (replaces Streamlit's default chevrons) */
-[data-testid="stSidebarHeader"] button, [data-testid="collapsedControl"]{
+/* collapse chevron inside the sidebar header (stSidebarCollapseButton in Streamlit 1.68+) */
+[data-testid="stSidebarHeader"] button{
   position:relative; width:34px !important; height:34px !important; min-height:34px !important; padding:0 !important;
   opacity:1 !important; visibility:visible !important;
   border-radius:10px !important; background:#eef2f9 !important; border:1px solid var(--line) !important;
   box-shadow:none !important;
   transition:background .25s, border-color .25s, transform .35s var(--spring); }
-[data-testid="collapsedControl"]{ background:#fff !important; box-shadow:var(--sh) !important; }
-[data-testid="stSidebarHeader"] button svg, [data-testid="collapsedControl"] svg{ display:none !important; }
-[data-testid="stSidebarHeader"] button::before, [data-testid="collapsedControl"]::before{
-  content:""; position:absolute; left:50%; top:50%; width:17px; height:17px; margin:-8.5px 0 0 -8.5px;
-  background:var(--muted);
-  -webkit-mask:url("__SB_CLOSE__") center/contain no-repeat; mask:url("__SB_CLOSE__") center/contain no-repeat;
-  transition:background .25s, transform .4s var(--spring); }
-[data-testid="collapsedControl"]::before{ -webkit-mask-image:url("__SB_OPEN__"); mask-image:url("__SB_OPEN__"); }
-[data-testid="stSidebarHeader"] button:hover, [data-testid="collapsedControl"]:hover{
+[data-testid="stSidebarHeader"] button > *{ display:none !important; }  /* native glyph is NOT always an <svg> - hide everything, keep the CSS chevron */
+[data-testid="stSidebarHeader"] button::before{
+  content:""; position:absolute; left:50%; top:50%; width:9px; height:9px; margin:-4.5px 0 0 -2.5px;
+  border-left:2.4px solid var(--muted); border-bottom:2.4px solid var(--muted);
+  transform:rotate(45deg); transition:border-color .25s, transform .4s var(--spring); }
+[data-testid="stSidebarHeader"] button:hover{
   background:var(--ink) !important; border-color:var(--ink2) !important; transform:scale(1.07); }
-[data-testid="stSidebarHeader"] button:hover::before, [data-testid="collapsedControl"]:hover::before{ background:#fff; }
-[data-testid="stSidebarHeader"] button:hover::before{ transform:translateX(-2.5px); }
-[data-testid="collapsedControl"]:hover::before{ transform:translateX(2.5px); }
-[data-testid="stSidebarHeader"] button:active, [data-testid="collapsedControl"]:active{ transform:scale(.9); }
+[data-testid="stSidebarHeader"] button:hover::before{ border-color:#fff; transform:rotate(45deg) translateX(-2.5px); }
+[data-testid="stSidebarHeader"] button:active{ transform:scale(.9); }
+
+/* minimised sidebar = a 56px icon rail (Streamlit 1.68 keeps the section mounted with
+   data-collapsed="true"; there is no aria-expanded in this version). Streamlit hides the
+   collapsed section's own content, so the rail's icons are drawn by inject_parent_fx()
+   as #mkt-rail on the parent page (same approach as Ontology Manager's #om-rail). */
+[data-testid="stSidebar"][data-collapsed="true"]{ display:block !important; position:fixed !important;
+  left:0 !important; top:0 !important; bottom:0 !important; width:56px !important;
+  min-width:56px !important; max-width:56px !important; transform:none !important;
+  visibility:visible !important; z-index:1000 !important; }
+[data-testid="stSidebar"][data-collapsed="true"] [data-testid="stSidebarHeader"],
+[data-testid="stSidebar"][data-collapsed="true"] [data-testid="stSidebarContent"],
+[data-testid="stSidebar"][data-collapsed="true"] [data-testid="stSidebarUserContent"],
+[data-testid="stSidebar"][data-collapsed="true"] .sb-label{ display:none !important; }
+/* the JS-drawn rail itself (visible only while the sidebar is collapsed) */
+#mkt-rail{ position:fixed; left:0; top:0; width:56px; padding:62px 0 14px; display:none;
+  flex-direction:column; align-items:center; gap:10px; z-index:1001; }
+#mkt-rail .mktr{ width:40px; height:40px; padding:0; border-radius:12px; background:#fff;
+  border:1px solid var(--line); box-shadow:var(--sh); color:var(--muted); cursor:pointer;
+  display:inline-flex; align-items:center; justify-content:center;
+  transition:transform .3s var(--spring), border-color .25s, color .25s; }
+#mkt-rail .mktr:hover{ transform:scale(1.06); border-color:var(--ink); color:var(--ink); }
+#mkt-rail .mktr:active{ transform:scale(.9); }
+#mkt-rail .mktr svg{ display:block; }
+#mkt-rail .mktr.open{ color:var(--ink); }
+/* the strip is position:fixed (out of normal flow), so push the main content clear while collapsed */
+body:has([data-testid="stSidebar"][data-collapsed="true"]) .block-container{ margin-left:56px !important; }
 
 /* collapsible groups: icon chip ::before, live value pill ::after */
 [data-testid="stSidebar"] [data-testid="stExpander"]{ border:0 !important; background:transparent !important; box-shadow:none !important; margin:0 0 2px; border-radius:12px; }
@@ -110,24 +150,23 @@ header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visi
   display:flex; align-items:center; gap:10px; padding:9px 8px 9px 9px !important; border-radius:11px; font-weight:650; color:var(--text);
   transition:background .2s, transform .25s var(--spring); }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary:hover{ background:#eef2f9; transform:translateX(2px); }
-[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-child{ display:contents; }
-[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-child > span{ order:3; flex:none; display:inline-flex; color:var(--muted); transition:transform .3s var(--ease); }
-[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-child > div{ order:1; flex:1 1 0; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-of-type{ display:contents; }  /* first-of-type, NOT first-child: the JS-injected icon <svg> precedes this span */
+[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-of-type > span{ order:3; flex:none; display:inline-flex; color:var(--muted); transition:transform .3s var(--ease); }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-of-type > div{ order:1; flex:1 1 0; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary p{ font-weight:650; font-size:.94rem; margin:0; }
-[data-testid="stSidebar"] [data-testid="stExpander"] summary::before{
-  content:""; flex:none; width:30px; height:30px; border-radius:9px; background-color:#e8eef8; transition:background-color .3s, transform .4s var(--spring);
-  background-size:16px 16px; background-repeat:no-repeat; background-position:center; }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary > svg{
+  flex:none; width:30px; height:30px; padding:7px; box-sizing:border-box; border-radius:9px;
+  background-color:#e8eef8; color:var(--muted);
+  transition:background-color .3s, transform .4s var(--spring); }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary::after{
   order:2; flex:none; margin-left:2px; font-size:11px; font-weight:650; color:var(--muted); background:#eef2f9; padding:3px 9px; border-radius:999px; white-space:nowrap; max-width:110px; overflow:hidden; text-overflow:ellipsis; }
 [data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary{ background:#eff3fa; }
-[data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary::before{ background-color:var(--ink); transform:rotate(-6deg) scale(1.05); }
+[data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary > svg{ background-color:var(--ink); color:#fff; transform:rotate(-6deg) scale(1.05); }
 [data-testid="stSidebar"] [data-testid="stExpander"] details[open] > summary::after{ background:#fff; color:var(--ink); box-shadow:inset 0 0 0 1px var(--line2); }
 [data-testid="stSidebar"] [data-testid="stExpanderDetails"]{ margin:6px 0 12px 24px; padding:2px 0 2px 16px; border:0 !important; border-left:2px solid var(--line) !important; animation:mktIn .4s var(--ease) both; }
 
-/* per-group icons (keyed containers -> .st-key-grp_<key>) */
-.st-key-grp_analyst summary::before{ -webkit-mask:url("__GIA__") center/contain no-repeat; mask:url("__GIA__") center/contain no-repeat; }
-.st-key-grp_data summary::before{ -webkit-mask:url("__GID__") center/contain no-repeat; mask:url("__GID__") center/contain no-repeat; }
-.st-key-grp_prompts summary::before{ -webkit-mask:url("__GIP__") center/contain no-repeat; mask:url("__GIP__") center/contain no-repeat; }
+/* per-group icons are real inline SVGs injected by inject_parent_fx() into each
+   summary (CSS masks with SVG data-URIs failed to apply on the deployed browser) */
 
 /* radios -> selectable rows */
 [data-testid="stSidebar"] [data-testid="stRadio"] label{
@@ -145,10 +184,10 @@ header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visi
 .sb-status small{ display:block; font-size:11.5px; color:var(--muted); font-weight:500; margin-top:1px; }
 @keyframes mktDot{ 0%{box-shadow:0 0 0 0 rgba(12,157,110,.5)} 70%,100%{box-shadow:0 0 0 9px rgba(12,157,110,0)} }
 
-/* full-width refresh button (mask icon spins on hover) */
-.st-key-sb_refresh button{ --ri:url("__RI__"); width:100%; border-radius:11px; justify-content:center; gap:8px; }
-.st-key-sb_refresh button::before{ content:""; width:15px; height:15px; background:currentColor; -webkit-mask:var(--ri) center/contain no-repeat; mask:var(--ri) center/contain no-repeat; transition:transform .5s var(--spring); }
-.st-key-sb_refresh button:hover::before{ transform:rotate(-200deg); }
+/* full-width refresh button (inline SVG injected by inject_parent_fx, spins on hover) */
+.st-key-sb_refresh button{ width:100%; border-radius:11px; justify-content:center; gap:8px; }
+.st-key-sb_refresh button svg{ width:15px; height:15px; transition:transform .5s var(--spring); }
+.st-key-sb_refresh button:hover svg{ transform:rotate(-200deg); }
 
 /* sliders */
 [data-testid="stSlider"] [role="slider"]{ transition:transform .25s var(--spring); animation:mktThumb 2.8s ease-out infinite; }
@@ -217,13 +256,7 @@ header[data-testid="stHeader"] [data-testid="collapsedControl"]{ visibility:visi
   *{ animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
   #mkt-glow{ display:none; }
 }
-""") \
-    .replace("__GIA__", mask_url("bot")) \
-    .replace("__GID__", mask_url("sliders")) \
-    .replace("__GIP__", mask_url("zap")) \
-    .replace("__RI__", mask_url("refresh")) \
-    .replace("__SB_CLOSE__", mask_url("panel-close")) \
-    .replace("__SB_OPEN__", mask_url("panel-open"))
+""")
 
 # ------------------------------------------------------------------ iframe base
 BASE_CSS = TOKENS + """
@@ -356,7 +389,8 @@ def render_bridge(payload: dict) -> None:
     doc = ("<!doctype html><html><head><meta charset='utf-8'></head><body><script>"
            + _LIVE_BRIDGE_JS.replace("__PAYLOAD__", json.dumps(payload))
            + "</script></body></html>")
-    components.html(doc, height=0)
+    with st.container(key="lbhost"):  # hidden via .st-key-lbhost (runs, but chip stays off-page)
+        components.html(doc, height=0)
 
 
 def inject_global_css():
@@ -366,40 +400,105 @@ def inject_global_css():
 _PARENT_FX_JS = r"""
 (function(){
   var P = window.parent, D = P.document;
-  if (D.getElementById('mkt-prog')) return;              /* rerun guard */
-  var s = D.createElement('style');
-  s.textContent = '#mkt-glow{position:fixed;left:0;top:0;width:520px;height:520px;margin:-260px 0 0 -260px;pointer-events:none;z-index:-1;background:radial-gradient(circle, rgba(15,87,194,.10), rgba(14,168,145,.05) 42%, transparent 68%)}';
-  D.head.appendChild(s);
-  var bar = D.createElement('div'); bar.id = 'mkt-prog'; D.body.appendChild(bar);
-  var glow = D.createElement('div'); glow.id = 'mkt-glow'; D.body.appendChild(glow);
-  var reduced = P.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (!reduced){
-    var tx = P.innerWidth/2, ty = P.innerHeight/3, gx = tx, gy = ty;
-    D.addEventListener('pointermove', function(e){ tx = e.clientX; ty = e.clientY; });
-    (function loop(){ gx += (tx-gx)*.09; gy += (ty-gy)*.09; glow.style.transform = 'translate(' + gx + 'px,' + gy + 'px)'; P.requestAnimationFrame(loop); })();
+  if (!D.getElementById('mkt-fx-style')){
+    var s = D.createElement('style'); s.id = 'mkt-fx-style';
+    s.textContent = '#mkt-glow{position:fixed;left:0;top:0;width:520px;height:520px;margin:-260px 0 0 -260px;pointer-events:none;z-index:-1;background:radial-gradient(circle, rgba(15,87,194,.10), rgba(14,168,145,.05) 42%, transparent 68%)}';
+    D.head.appendChild(s);
   }
-  D.addEventListener('scroll', function(e){
-    var t = e.target; if(!t || t.nodeType !== 1) return;
-    var max = t.scrollHeight - t.clientHeight; if (max < 40) return;
-    bar.style.transform = 'scaleX(' + Math.min(1, t.scrollTop/max) + ')';
-  }, true);
-  D.addEventListener('pointerdown', function(e){
-    var b = e.target.closest && e.target.closest('button'); if(!b || reduced) return;
-    var r = b.getBoundingClientRect(), s2 = Math.max(r.width, r.height), d = D.createElement('span');
-    d.className = 'mkt-rip';
-    d.style.cssText = 'width:' + s2 + 'px;height:' + s2 + 'px;left:' + (e.clientX-r.left-s2/2) + 'px;top:' + (e.clientY-r.top-s2/2) + 'px';
-    b.style.position = b.style.position || 'relative'; b.style.overflow = 'hidden'; b.appendChild(d);
-    setTimeout(function(){ d.remove(); }, 700);
-  });
+  if (!D.getElementById('mkt-prog')){
+    var bar = D.createElement('div'); bar.id = 'mkt-prog'; D.body.appendChild(bar);
+    var glow = D.createElement('div'); glow.id = 'mkt-glow'; D.body.appendChild(glow);
+    var reduced = P.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!reduced){
+      var tx = P.innerWidth/2, ty = P.innerHeight/3, gx = tx, gy = ty;
+      D.addEventListener('pointermove', function(e){ tx = e.clientX; ty = e.clientY; });
+      (function loop(){ gx += (tx-gx)*.09; gy += (ty-gy)*.09; glow.style.transform = 'translate(' + gx + 'px,' + gy + 'px)'; P.requestAnimationFrame(loop); })();
+    }
+    D.addEventListener('scroll', function(e){
+      var t = e.target; if(!t || t.nodeType !== 1) return;
+      var max = t.scrollHeight - t.clientHeight; if (max < 40) return;
+      bar.style.transform = 'scaleX(' + Math.min(1, t.scrollTop/max) + ')';
+    }, true);
+    D.addEventListener('pointerdown', function(e){
+      var b = e.target.closest && e.target.closest('button'); if(!b || reduced) return;
+      var r = b.getBoundingClientRect(), s2 = Math.max(r.width, r.height), d = D.createElement('span');
+      d.className = 'mkt-rip';
+      d.style.cssText = 'width:' + s2 + 'px;height:' + s2 + 'px;left:' + (e.clientX-r.left-s2/2) + 'px;top:' + (e.clientY-r.top-s2/2) + 'px';
+      b.style.position = b.style.position || 'relative'; b.style.overflow = 'hidden'; b.appendChild(d);
+      setTimeout(function(){ d.remove(); }, 700);
+    });
+  }
+  /* --- minimised-sidebar icon rail, drawn on the parent page (Streamlit hides the
+         collapsed section's own content). EXACT Ontology Manager behaviour: a bare
+         .click() on the native expand button re-opens the panel (button stays visible
+         and Streamlit-wired), then the clicked group's <summary> is clicked 600ms
+         later so that group opens too. No synthetic pointer-event sequences - they
+         break Streamlit's button handler. --- */
+  var openGroup = function(key){
+    var btn = D.querySelector('[data-testid="stExpandSidebarButton"]');
+    if (btn) btn.click();
+    setTimeout(function(){
+      var det = D.querySelector('.st-key-' + key + ' details');
+      if (det && !det.open){ var s = D.querySelector('.st-key-' + key + ' summary'); if (s) s.click(); }
+    }, 600);
+  };
+  var rail = D.getElementById('mkt-rail');
+  if (!rail){
+    rail = D.createElement('div'); rail.id = 'mkt-rail'; D.body.appendChild(rail);
+    __ICONS_JSON__.forEach(function(item){
+      var b = D.createElement('button'); b.type = 'button'; b.className = 'mktr'; b.title = item.t;
+      b.dataset.k = item.k;
+      b.innerHTML = item.svg;
+      rail.appendChild(b);
+    });
+    rail.addEventListener('click', function(e){
+      var b = e.target.closest('.mktr'); if (b) openGroup(b.dataset.k);
+    });
+  }
+  function sbCollapsed(){
+    var sb = D.querySelector('[data-testid="stSidebar"]');
+    return !!(sb && sb.getAttribute('data-collapsed') === 'true');
+  }
+  /* periodic sync: rail state across Streamlit re-renders + re-inject inline SVG
+     icons React may drop when it rebuilds a subtree */
+  setInterval(function(){
+    var hide = !sbCollapsed();
+    rail.style.display = hide ? 'none' : 'flex';
+    __INJECT_JSON__.forEach(function(g){
+      var host = D.querySelector(g.sel);
+      if (host && !host.querySelector('svg')) host.insertAdjacentHTML('afterbegin', g.svg);
+    });
+  }, 400);
 })();
 """
+
+
+def _rail_icon(name: str, px: int = 20) -> str:
+    """Inline SVG (stroke=currentColor) - CSS masks with SVG data-URIs failed to apply
+    on the deployed browser, so every icon ships as real markup instead."""
+    return (f"<svg xmlns='http://www.w3.org/2000/svg' width='{px}' height='{px}' viewBox='0 0 24 24' "
+            f"fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' "
+            f"stroke-linejoin='round'>{_P[name]}</svg>")
 
 
 def inject_parent_fx() -> None:
     st.markdown("<style>#mkt-prog{position:fixed;top:0;left:0;height:3px;width:100%;z-index:99999;"
                 "transform-origin:0 50%;transform:scaleX(0);"
                 "background:linear-gradient(90deg,var(--ink),var(--teal))}</style>", unsafe_allow_html=True)
-    components.html("<!doctype html><body><script>" + _PARENT_FX_JS + "</script></body>", height=0)
+    rail = json.dumps([
+        {"k": "grp_analyst", "t": "Analyst settings", "svg": _rail_icon("bot")},
+        {"k": "grp_data", "t": "Data & context", "svg": _rail_icon("sliders")},
+        {"k": "grp_prompts", "t": "Prompt library", "svg": _rail_icon("zap")},
+    ])
+    inject = json.dumps([
+        {"sel": ".st-key-grp_analyst summary", "svg": _rail_icon("bot", 16)},
+        {"sel": ".st-key-grp_data summary", "svg": _rail_icon("sliders", 16)},
+        {"sel": ".st-key-grp_prompts summary", "svg": _rail_icon("zap", 16)},
+        {"sel": ".st-key-sb_refresh button", "svg": _rail_icon("refresh", 15)},
+    ])
+    js = _PARENT_FX_JS.replace("__ICONS_JSON__", rail).replace("__INJECT_JSON__", inject)
+    with st.container(key="pfhost"):  # hidden via .st-key-pfhost (runs, but chip stays off-page)
+        components.html("<!doctype html><body><script>" + js + "</script></body>", height=0)
 
 
 def _cssq(v: str, n: int = 28) -> str:

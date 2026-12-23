@@ -1,0 +1,17 @@
+{
+  "table_name": "orders",
+  "enabled": true,
+  "model": {
+    "primary_keys": ["order_id"],
+    "dedupe": true,
+    "derived_columns": {
+      "order_year": "year(order_date)"
+    },
+    "drop_columns": [],
+    "dq_rules": {
+      "not_null": ["order_id", "customer_id", "order_date"],
+      "regex": {}
+    },
+    "write_mode": "merge"
+  }
+}

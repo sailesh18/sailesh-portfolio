@@ -157,6 +157,37 @@ class AngelBroker:
             df[col] = pd.to_numeric(df[col], errors="coerce")
         return df
 
+    # ------------------------------------------------------------- purse (funds)
+    def funds(self):
+        """The purse: available trading cash from the Angel One RMS limit API."""
+        res = self._call(self.api.rmsLimit) or {}
+        data = res.get("data") or {}
+
+        def _f(key):
+            try:
+                return float(data.get(key) or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        return {"available_cash": _f("availablecash"), "collateral": _f("collateral"),
+                "net": _f("net"), "utilised": _f("utiliseddebits")}
+
+    def _reject_reason(self, symbol):
+        """Best-effort rejection reason for this symbol from today's order book."""
+        try:
+            data = self._call(self.api.orderBook).get("data") or {}
+            rows = data if isinstance(data, list) else (data.get("data") or [])
+            mine = [r for r in rows
+                    if str(r.get("tradingsymbol", "")).upper() == str(symbol).upper()
+                    and str(r.get("orderstatus", "")).lower() == "rejected"]
+            if mine:
+                latest = mine[-1]
+                txt = str(latest.get("text") or latest.get("status") or "").strip()
+                return txt or None
+        except Exception:  # noqa: BLE001 - the reason is best-effort, never fatal
+            pass
+        return None
+
     # ----------------------------------------------------------------- trading
     def place_order(self, side, symbol, token, quantity, order_type="MARKET",
                     price=0.0, product="DELIVERY"):
@@ -164,12 +195,14 @@ class AngelBroker:
 
         side: 'BUY' | 'SELL'; order_type: 'MARKET' | 'LIMIT'; product: 'DELIVERY' (CNC)
         | 'INTRADAY' (MIS). `price` is the limit price (ignored for MARKET).
-        Returns the Angel One order-id string; raises BrokerUnavailable on rejection.
-        Note: SmartConnect.placeOrder (smartapi-python 1.5+) takes ONE params dict
-        and returns only the orderid -- None when the API rejects the order.
+        Returns the Angel One order-id string; raises BrokerUnavailable with the REAL
+        rejection reason when Angel One refuses the order.
+        Note: SmartConnect.placeOrder (smartapi-python 1.5+) returns ONLY the orderid
+        and swallows the API's rejection message, so we post through the same private
+        route it uses and keep the full response (message/errorcode included).
         """
         side = "BUY" if str(side).upper() == "BUY" else "SELL"
-        orderid = self._call(self.api.placeOrder, {
+        payload = {
             "variety": "NORMAL",
             "tradingsymbol": str(symbol),
             "symboltoken": str(token),
@@ -182,8 +215,52 @@ class AngelBroker:
             "squareoff": 0,
             "stoploss": 0,
             "quantity": int(quantity),
-        })
+        }
+
+        # Preflight: never send an order the purse cannot pay for (best-effort -
+        # if funds can't be read, let the API make the final margin call).
+        try:
+            need_px = float(price or 0.0)
+            if need_px <= 0:
+                q = self.quote(symbol, token) or {}
+                need_px = float(q.get("ltp") or 0.0)
+            cash = self.funds().get("available_cash") or 0.0
+            need = int(quantity) * need_px
+            if need_px > 0 and cash + 1e-9 < need:
+                raise BrokerUnavailable(
+                    f"Insufficient funds in your purse: available \u20b9{cash:,.2f}, "
+                    f"this order needs ~\u20b9{need:,.2f}. Add funds to your Angel One "
+                    "account or lower the quantity.")
+        except BrokerUnavailable:
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+
+        orderid, msg = None, None
+        post = getattr(self.api, "_postRequest", None)
+        if post is not None:
+            try:
+                resp = self._call(post, "api.order.place", payload)
+            except Exception:  # noqa: BLE001 - do NOT retry the placement (double order)
+                resp = None
+            if isinstance(resp, dict):
+                if resp.get("status"):
+                    d = resp.get("data")
+                    if isinstance(d, dict):
+                        orderid = d.get("orderid")
+                    elif isinstance(d, list) and d and isinstance(d[0], dict):
+                        orderid = d[0].get("orderid")
+                    if not orderid:
+                        msg = "Angel One accepted the request but returned no order id"
+                else:
+                    msg = str(resp.get("message") or resp.get("errorcode") or "").strip()
+        else:  # older/newer library layout: fall back to the public wrapper
+            orderid = self._call(self.api.placeOrder, payload)
+
         if not orderid:
+            reason = msg or self._reject_reason(symbol)
+            if reason:
+                raise BrokerUnavailable(f"Angel One rejected the order: {reason}")
             raise BrokerUnavailable(
                 "Angel One rejected the order (no order id returned). Check quantity, "
                 "margin and symbol, then try again.")

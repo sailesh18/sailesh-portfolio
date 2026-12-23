@@ -1,0 +1,12 @@
+{
+  "source_name": "retail_sales",
+  "targets": {
+    "catalog": "workspace",
+    "schema": "mdif_gold"
+  },
+  "audit": {
+    "table": "workspace.mdif_audit.mdif_ingestion_audit"
+  },
+  "schedule": null,
+  "max_concurrency": 4
+}

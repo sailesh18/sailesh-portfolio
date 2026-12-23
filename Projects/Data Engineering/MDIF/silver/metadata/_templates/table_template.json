@@ -1,0 +1,19 @@
+{
+  "table_name": "<table>",
+  "enabled": true,
+  "model": {
+    "primary_keys": ["<key>"],
+    "dedupe": true,
+    "derived_columns": {
+      "<new_column>": "<spark sql expression>"
+    },
+    "drop_columns": [],
+    "dq_rules": {
+      "not_null": ["<column>"],
+      "regex": {
+        "<column>": "<pattern>"
+      }
+    },
+    "write_mode": "merge"
+  }
+}

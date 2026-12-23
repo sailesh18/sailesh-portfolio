@@ -1,0 +1,9 @@
+{
+  "table_name": "<report_name>",
+  "enabled": true,
+  "report": {
+    "query": "SELECT ... FROM workspace.mdif_silver.<source>_<table>",
+    "write_mode": "overwrite",
+    "merge_keys": []
+  }
+}

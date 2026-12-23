@@ -97,6 +97,7 @@ class KBStore:
         kb.setdefault("seq", 0)
         kb.setdefault("topics", {})
         kb.setdefault("docs", {})
+        kb.setdefault("groups", [])
         if "t_general" not in kb["topics"]:
             kb["topics"]["t_general"] = dict(EMPTY_KB["topics"]["t_general"])
         return kb

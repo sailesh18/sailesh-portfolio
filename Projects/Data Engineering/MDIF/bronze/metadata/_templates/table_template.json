@@ -1,0 +1,29 @@
+{
+  "table_name": "<table>",
+  "enabled": true,
+  "source": {
+    "path": "<relative_or_absolute_path>.csv",
+    "format": "csv",
+    "options": { "header": true },
+    "incremental": {
+      "enabled": false,
+      "watermark_column": null
+    }
+  },
+  "landing": {
+    "enabled": true,
+    "write_mode": "append"
+  },
+  "raw_trusted": {
+    "enabled": true,
+    "standardize_columns": true,
+    "trim_strings": true,
+    "column_casts": {
+      "<column>": "date",
+      "<column>": "double"
+    },
+    "primary_keys": [],
+    "dedupe": false,
+    "write_mode": "merge"
+  }
+}

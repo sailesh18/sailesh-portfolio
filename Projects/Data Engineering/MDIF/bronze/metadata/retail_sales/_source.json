@@ -1,0 +1,19 @@
+{
+  "source_name": "retail_sales",
+  "source_type": "csv",
+  "connection": {
+    "path": "/Volumes/workspace/default/mdif_demo_files",
+    "options": { "header": true }
+  },
+  "landing": {
+    "volume": "/Volumes/workspace/default/mdif_bronze_landing"
+  },
+  "raw_trusted": {
+    "volume": "/Volumes/workspace/default/mdif_bronze_raw_trusted"
+  },
+  "audit": {
+    "table": "workspace.mdif_audit.mdif_ingestion_audit"
+  },
+  "schedule": null,
+  "max_concurrency": 4
+}

@@ -1,0 +1,19 @@
+{
+  "table_name": "customers",
+  "enabled": true,
+  "model": {
+    "primary_keys": ["customer_id"],
+    "dedupe": true,
+    "derived_columns": {
+      "full_name": "concat(first_name, ' ', last_name)"
+    },
+    "drop_columns": [],
+    "dq_rules": {
+      "not_null": ["customer_id", "email"],
+      "regex": {
+        "email": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+      }
+    },
+    "write_mode": "merge"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "table_name": "orders",
+  "enabled": true,
+  "source": {
+    "path": "retail/orders.csv",
+    "format": "csv",
+    "options": { "header": true },
+    "incremental": {
+      "enabled": false,
+      "watermark_column": null
+    }
+  },
+  "landing": {
+    "enabled": true,
+    "write_mode": "append"
+  },
+  "raw_trusted": {
+    "enabled": true,
+    "standardize_columns": true,
+    "trim_strings": true,
+    "column_casts": {
+      "order_date": "date",
+      "total_amount": "double"
+    },
+    "primary_keys": ["order_id"],
+    "dedupe": true,
+    "write_mode": "merge"
+  }
+}

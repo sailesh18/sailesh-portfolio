@@ -170,12 +170,12 @@ svg#gsvg{display:block;border-radius:12px;background:
 .ghint{color:var(--muted);font-size:12.5px}
 """
 
-_GRAPH_JS = """
-(function(){
-const DATA = __DATA__;
+# The force-graph builder as a reusable factory: graph_view runs it immediately on
+# load, while the chat routing card calls it lazily on first reveal of its graph tab
+# (an SVG inside display:none measures 0 wide, so it must be built when visible).
+_GRAPH_FACTORY_JS = """
+window.omGraph = function(svg, panel, DATA){
 const H = DATA.height || 560;
-const svg = document.getElementById('gsvg');
-const panel = document.getElementById('gpanel');
 const W = Math.max(640, (svg.clientWidth || (document.body.clientWidth - 12)));
 svg.setAttribute('width', '100%');
 svg.setAttribute('height', H);
@@ -284,6 +284,13 @@ function startDrag(ev, n){
 }
 draw();
 if (hl.size && DATA.highlight.length){ const f = DATA.highlight[0]; if (idx[f]) showNode(idx[f]); }
+};
+"""
+
+_GRAPH_JS = _GRAPH_FACTORY_JS + """
+(function(){
+const DATA = __DATA__;
+window.omGraph(document.getElementById('gsvg'), document.getElementById('gpanel'), DATA);
 })();
 """
 
@@ -297,19 +304,29 @@ def graph_data(kb):
         n_docs = len([d for d in kb["docs"].values() if (d.get("topic") or "t_general") == t["id"]])
         nodes.append({"id": t["id"], "label": t["name"], "kind": "topic", "col": col,
                       "path": " › ".join(topic_path_names(kb, t["id"])),
-                      "info": (t.get("desc") or "Topic hub") + f" · {n_docs} direct docs"})
+                      "info": (t.get("desc") or "Topic hub") + f" · {n_docs} direct docs",
+                      "badge": f"{n_docs} docs" if n_docs else "topic",
+                      "sub": (t.get("desc") or "").strip()[:72]})
         if t.get("parent"):
             edges.append({"s": t["parent"], "t": t["id"], "k": "tree"})
     for d in kb["docs"].values():
         tid = d.get("topic") or "t_general"
         nodes.append({"id": d["id"], "label": d["title"], "kind": "doc", "col": topic_color(kb, tid),
                       "path": " › ".join(topic_path_names(kb, tid)),
-                      "info": f"{int(d.get('chars') or 0)} chars · from {d.get('source') or ''}"})
+                      "info": f"{int(d.get('chars') or 0)} chars · from {d.get('source') or ''}",
+                      "badge": f"{int(d.get('chars') or 0)} ch",
+                      "sub": ("from " + (d.get("source") or "")).strip() or "doc"})
         edges.append({"s": tid, "t": d["id"], "k": "doc"})
         for l in (d.get("links") or []):
             lid = title_map.get(str(l).strip().lower())
             if lid and lid != d["id"]:
                 edges.append({"s": d["id"], "t": lid, "k": "link"})
+    # related links (ticket -> landscape cross-refs, purple in the designer) render
+    # here too - the routing KB graph is where the agent's context gets explained
+    for t in kb["topics"].values():
+        for rid in (t.get("related") or []):
+            if rid in kb["topics"] and rid != t["id"] and rid != t.get("parent"):
+                edges.append({"s": t["id"], "t": rid, "k": "rel"})
     return nodes, edges
 
 
@@ -396,6 +413,347 @@ _ROUT_CSS = _TOP_CSS + _GRAPH_CSS + """
 .rmdoc b{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rmsim{flex:none;margin-left:auto;font-size:10.5px;font-weight:700;color:var(--muted);background:#fff;border:1px solid var(--line);border-radius:999px;padding:1px 7px}
 .rmprev{font-size:11px;color:var(--muted);line-height:1.45;max-height:30px;overflow:hidden;margin:0 0 2px 34px}
+/* in-card toggle: route map <-> full KB graph with the used nodes highlighted */
+.rmtabs{display:flex;gap:4px;background:var(--surface2);border:1px solid var(--line);border-radius:999px;padding:3px;flex:none;width:fit-content;margin-bottom:10px}
+.rmtab{border:0;background:transparent;border-radius:999px;padding:5px 13px;font-family:var(--ui);font-size:11.5px;font-weight:700;color:var(--muted);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .25s,color .25s,box-shadow .25s}
+.rmtab svg{width:12px;height:12px}
+.rmtab:hover{color:var(--text)}
+.rmtab.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(43,38,32,.08)}
+/* collapsible dropdown: the route map AND the KB graph both live inside; CLOSED by default */
+#rm-body{display:none;animation:rise .35s var(--ease) both}
+.rmdd{display:flex;align-items:center;gap:11px;width:100%;border:1px solid var(--line);background:var(--surface2);border-radius:12px;padding:10px 14px;cursor:pointer;font-family:var(--ui);text-align:left;transition:border-color .2s,background .2s,transform .25s var(--spring);margin:2px 0 12px}
+.rmdd:hover{border-color:var(--ink2);background:#eef6f0;transform:translateX(2px)}
+.rmdd.on{border-color:var(--ink2);background:#eef6f0}
+.rmdd-ico{width:30px;height:30px;border-radius:9px;background:#eae4d7;display:flex;align-items:center;justify-content:center;flex:none}
+.rmdd-ico svg{width:15px;height:15px}
+.rmdd-t{flex:1;min-width:0}
+.rmdd-t b{display:block;font-size:13px;color:var(--text)}
+.rmdd-t small{display:block;font-size:11px;color:var(--muted);font-weight:600;margin-top:1px}
+.rmdd .chev{flex:none;font-size:14px;color:var(--muted);transition:transform .35s var(--ease)}
+.rmdd.on .chev{transform:rotate(90deg)}
+#rm-graph{display:none}
+.rmhint{font-size:12px;color:var(--muted);font-weight:600;padding:0 2px 8px}
+#rm-graph .gpanel{border-top:0;padding-top:2px}
+/* the KB graph canvas: the SAME look and interactions as the Designer builder tab */
+#rmc{position:relative;height:470px;border-radius:12px;border:1px solid var(--line);overflow:hidden;background-color:#faf7f0;background-image:radial-gradient(circle,var(--line) 1px,transparent 1px);background-size:26px 26px;cursor:grab}
+#rmc.panning{cursor:grabbing}
+#rmc-inner{position:absolute;left:0;top:0;transform-origin:0 0}
+#rmc-world{position:absolute;left:0;top:0}
+#rmc-edges{position:absolute;inset:0;overflow:visible;pointer-events:none}
+#rmc-ctrl{position:absolute;right:10px;bottom:10px;z-index:5;display:flex;align-items:center;gap:5px;background:#fff;border:1px solid var(--line2);border-radius:999px;padding:3px 7px;box-shadow:var(--sh);font-family:var(--ui)}
+#rmc-ctrl button{border:none;background:transparent;border-radius:999px;width:22px;height:22px;font-size:13px;font-weight:800;color:var(--muted);cursor:pointer;line-height:1;padding:0}
+#rmc-ctrl button:hover{color:var(--ink2);background:var(--surface2)}
+#rmc-zoomval{font-size:10.5px;font-weight:800;color:var(--muted);min-width:34px;text-align:center;font-variant-numeric:tabular-nums}
+#rmc-fit{position:absolute;right:10px;bottom:44px;z-index:5;border:1px solid var(--line2);background:#fff;border-radius:999px;padding:5px 12px;font-size:11px;font-weight:700;color:var(--muted);cursor:pointer;box-shadow:var(--sh);font-family:var(--ui);transition:all .2s}
+#rmc-fit:hover{color:var(--ink2);border-color:var(--ink2);transform:translateY(-1px)}
+#rmc-inner.anim{transition:transform .38s cubic-bezier(.2,.8,.2,1)}
+/* builder-identical node cards + wires, scoped to the chat graph */
+#rm-graph .cetree{fill:none;stroke:#cfc7b6;stroke-width:2.4}
+#rm-graph .cedoc{fill:none;stroke:#e0d9c9;stroke-width:2}
+#rm-graph .celink{fill:none;stroke:#8b5cf6;stroke-width:1.6;stroke-dasharray:5 5;opacity:.5}
+#rm-graph .cerel{fill:none;stroke:#8b5cf6;stroke-width:1.8;stroke-dasharray:2 4;opacity:.55}
+#rm-graph .cetree.ce-hi,#rm-graph .cedoc.ce-hi{stroke:var(--hyb) !important;stroke-width:3 !important;stroke-dasharray:none;opacity:1 !important}
+#rm-graph .celink.ce-hi{stroke:#8b5cf6 !important;stroke-width:2.6 !important;stroke-dasharray:5 5;opacity:1 !important}
+#rm-graph .cerel.ce-hi{stroke:#8b5cf6 !important;stroke-width:2.8 !important;stroke-dasharray:2 4;opacity:1 !important}
+#rm-graph .ce-dim{stroke-opacity:.06}
+#rm-graph .fnode{position:absolute;width:220px;border-radius:14px;background:#fff;border:1.5px solid var(--line2);box-shadow:var(--sh);cursor:grab;user-select:none;touch-action:none;will-change:left,top;animation:pop .3s var(--spring)}
+#rm-graph .fnode:hover{border-color:var(--ink2)}
+#rm-graph .fnode.cb-hi{border-color:var(--hyb);box-shadow:0 0 0 3px rgba(13,148,136,.16),0 0 14px rgba(13,148,136,.35)}
+#rm-graph .fnode.dim{opacity:.13;filter:grayscale(.85) blur(1px)}
+#rm-graph .fnhead{display:flex;align-items:center;gap:7px;padding:8px 10px;border-radius:12px 12px 0 0;color:#fff;font-weight:700;font-size:12.5px}
+#rm-graph .fnhead svg{width:14px;height:14px;flex:none}
+#rm-graph .fntitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+#rm-graph .badge{margin-left:auto;background:rgba(255,255,255,.25);border-radius:999px;font-size:10.5px;padding:1px 8px;font-weight:800;flex:none;white-space:nowrap}
+#rm-graph .fnbody{padding:7px 10px 9px}
+#rm-graph .fnbody small{font-size:10.5px;color:var(--muted);font-weight:600;display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#rm-graph .fnode.fdoc{background:#fffdf4;border-style:dashed}
+#rm-graph .fnode.fdoc .fnhead{background:transparent;border-bottom:1px dashed var(--line2)}
+#rm-graph .fnode.fdoc .badge{background:rgba(139,92,246,.14);color:#6d28d9}
+#rm-graph .fdocchip{flex:none;font-size:8.5px;font-weight:800;letter-spacing:.1em;color:#fff;background:#8b5cf6;border-radius:999px;padding:2px 6px}
+"""
+
+
+def _used_ids(kb, res):
+    """Node ids that GLOW in the chat KB graph = content the agent actually received,
+    plus the route that got there, nothing more: the matched topic's own chain (the
+    walked route), every routed doc, and - for docs pulled in via related links from
+    OUTSIDE that chain - only their OWN topic. Ancestor-only hubs (e.g. Platform
+    Landscape) and bridge topics with no routed doc stay blurred, and wires light up
+    only between two glowing endpoints, so just the direct connections glow."""
+    def chain(tid):
+        out, seen = [], set()
+        while tid and tid in kb["topics"] and tid not in seen:
+            seen.add(tid)
+            out.append(tid)
+            tid = kb["topics"][tid].get("parent")
+        return out
+    used = list(chain(res["topic"])) if res.get("topic") else []
+    on_route = set(used)
+    for d in res["docs"]:
+        tid = (kb["docs"].get(d["id"]) or {}).get("topic") or "t_general"
+        if tid not in on_route:      # cascade context: own topic only, no ancestor walk
+            used.append(tid)
+        used.append(d["id"])
+    seen, out = set(), []
+    for x in used:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
+
+
+# Designer-look canvas for the chat card: card nodes + bezier wires on a dotted grid,
+# drag to pan, ctrl/cmd+scroll or the +/- pill to zoom, Fit view - the SAME look and
+# interactions as the Builder tab, with the used nodes glowing and the rest blurred out.
+_CANVAS_JS = """
+window.omCanvas = function(cv, DATA){
+  const NW = 220, NH = 64, MINZ = 0.3, MAXZ = 2.5;
+  const inner = document.getElementById('rmc-inner');
+  const world = document.getElementById('rmc-world');
+  const eSvg = document.getElementById('rmc-edges');
+  const zv = document.getElementById('rmc-zoomval');
+  const panel = document.getElementById('gpanel');
+  if (!cv || !inner || !world || !eSvg) return;
+  const hl = new Set(DATA.highlight || []);
+  const dimOthers = DATA.dimOthers !== false;
+  const nodes = DATA.nodes || [];
+  const idx = {};
+  nodes.forEach(function(n){ idx[n.id] = n; });
+  function escLabel(s){
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');
+  }
+  /* ---- layout: a tidy tree - topics AND their docs hang off the parent topic,
+     parents left / children right, exactly like the builder's semantics ---- */
+  const kids = {};
+  Object.keys(idx).forEach(function(k){ kids[k] = []; });
+  (DATA.edges || []).forEach(function(e){
+    if (e.k !== 'link' && e.k !== 'rel' && idx[e.s] && idx[e.t] && e.s !== e.t) kids[e.s].push(e.t);
+  });
+  Object.keys(kids).forEach(function(k){
+    kids[k].sort(function(a, b){
+      const da = idx[a].kind === 'doc' ? 1 : 0, db = idx[b].kind === 'doc' ? 1 : 0;
+      return da - db || String(idx[a].label).localeCompare(String(idx[b].label));
+    });
+  });
+  const placed = {};
+  let cursor = 40;
+  function place(id, d){
+    if (placed[id]) return;
+    placed[id] = 1;
+    const n = idx[id];
+    n.x = 36 + d * 292;
+    const ks = (kids[id] || []).filter(function(k){ return !placed[k]; });
+    if (!ks.length){ n.y = cursor; cursor += (n.kind === 'doc' ? 54 : 78); return; }
+    ks.forEach(function(k){ place(k, d + 1); });
+    n.y = (idx[ks[0]].y + idx[ks[ks.length - 1]].y) / 2;
+  }
+  nodes.forEach(function(n){ if (!placed[n.id]) place(n.id, 0); });
+  let bw = 0, bh = 0;
+  nodes.forEach(function(n){ bw = Math.max(bw, n.x + NW + 70); bh = Math.max(bh, n.y + NH + 70); });
+  world.style.width = bw + 'px'; world.style.height = bh + 'px';
+  eSvg.setAttribute('width', bw); eSvg.setAttribute('height', bh);
+  /* ---- edges: bezier wires like the builder; doc cross-links stay dashed purple ---- */
+  const E = [];
+  (DATA.edges || []).forEach(function(e){
+    if (!idx[e.s] || !idx[e.t] || e.s === e.t) return;
+    const both = hl.size && hl.has(e.s) && hl.has(e.t);
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('class', (e.k === 'link' ? 'celink' : (e.k === 'rel' ? 'cerel' : (e.k === 'tree' ? 'cetree' : 'cedoc')))
+      + (hl.size ? (both ? ' ce-hi' : (dimOthers ? ' ce-dim' : '')) : ''));
+    E.push({s: e.s, t: e.t, k: e.k, el: p});
+    eSvg.appendChild(p);
+  });
+  function drawE(){
+    E.forEach(function(w){
+      const a = idx[w.s], b = idx[w.t];
+      if (w.k === 'link' || w.k === 'rel'){
+        w.el.setAttribute('d', 'M' + (a.x + NW / 2) + ',' + (a.y + NH / 2) + ' L' + (b.x + NW / 2) + ',' + (b.y + NH / 2));
+      } else {
+        const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2, mx = (x1 + x2) / 2;
+        w.el.setAttribute('d', 'M' + x1 + ',' + y1 + ' C' + mx + ',' + y1 + ' ' + mx + ',' + y2 + ' ' + x2 + ',' + y2);
+      }
+    });
+  }
+  function showNode(n){
+    if (!panel) return;
+    panel.innerHTML = '';
+    const b = document.createElement('b'); b.textContent = n.label;
+    const tag = document.createElement('span'); tag.className = 'gtag';
+    tag.textContent = n.kind === 'topic' ? 'Topic' : 'Doc'; tag.style.background = n.col;
+    const path = document.createElement('div'); path.className = 'gpath'; path.textContent = n.path || '';
+    const info = document.createElement('div'); info.className = 'ginfo'; info.textContent = n.info || '';
+    panel.appendChild(b); panel.appendChild(tag); panel.appendChild(path); panel.appendChild(info);
+  }
+  /* ---- nodes: builder-style cards (coloured header, badge, one-line body) ---- */
+  nodes.forEach(function(n){
+    const el = document.createElement('div');
+    const used = hl.has(n.id);
+    el.className = 'fnode' + (used ? ' cb-hi' : '') + (dimOthers && hl.size && !used ? ' dim' : '');
+    el.style.left = n.x + 'px'; el.style.top = n.y + 'px';
+    el.title = n.path || n.label;
+    const ico = n.kind === 'topic' ? (DATA.topicIcon || '\u25A6') : (DATA.docIcon || '\u25AC');
+    let card;
+    if (n.kind === 'doc'){
+      /* docs read as documents: paper card, dashed border + colour accent, no solid header */
+      el.classList.add('fdoc');
+      el.style.borderLeft = '3px solid ' + n.col;
+      const dico = ico.split('#ffffff').join(n.col);
+      card = '<div class="fnhead fdochead" style="color:' + n.col + '">' + dico +
+        '<span class="fntitle">' + escLabel(n.label) + '</span>' +
+        '<span class="fdocchip">DOC</span>' +
+        '<span class="badge">' + escLabel(n.badge || '') + '</span></div>' +
+        '<div class="fnbody"><small>' + escLabel(n.sub || '') + '</small></div>';
+    } else {
+      card = '<div class="fnhead" style="background:' + n.col + '">' + ico +
+        '<span class="fntitle">' + escLabel(n.label) + '</span>' +
+        '<span class="badge">' + escLabel(n.badge || '') + '</span></div>' +
+        '<div class="fnbody"><small>' + escLabel(n.sub || '') + '</small></div>';
+    }
+    el.innerHTML = card;
+    el.addEventListener('click', function(){ showNode(n); });
+    el.addEventListener('pointerdown', function(ev){ startDrag(ev, n, el); });
+    world.appendChild(el);
+  });
+  drawE();
+  /* ---- zoom + pan (identical maths to the builder canvas) ---- */
+  let zoom = 1, px = 0, py = 0;
+  function applyZoom(){
+    inner.style.transform = 'translate(' + (px | 0) + 'px,' + (py | 0) + 'px) scale(' + zoom + ')';
+    cv.style.backgroundSize = (26 * zoom) + 'px ' + (26 * zoom) + 'px';
+    cv.style.backgroundPosition = (px | 0) + 'px ' + (py | 0) + 'px';
+    if (zv) zv.textContent = Math.round(zoom * 100) + '%';
+  }
+  function zoomAt(cxp, cyp, factor){
+    const nz = Math.min(MAXZ, Math.max(MINZ, zoom * factor));
+    if (nz === zoom) return;
+    const r = cv.getBoundingClientRect();
+    const ox = cxp - r.left, oy = cyp - r.top;
+    const k = nz / zoom;
+    px = ox - (ox - px) * k; py = oy - (oy - py) * k;
+    zoom = nz; applyZoom();
+  }
+  cv.addEventListener('wheel', function(ev){
+    ev.preventDefault();
+    if (ev.ctrlKey || ev.metaKey){
+      zoomAt(ev.clientX, ev.clientY, ev.deltaY < 0 ? 1.12 : 1 / 1.12);
+    } else {
+      px -= (ev.shiftKey ? ev.deltaY : ev.deltaX);
+      py -= (ev.shiftKey ? 0 : ev.deltaY);
+      applyZoom();
+    }
+  }, {passive: false});
+  cv.addEventListener('pointerdown', function(ev){
+    if (ev.button === 2) return;
+    if (ev.target.closest && (ev.target.closest('.fnode') || ev.target.closest('#rmc-ctrl') || ev.target.closest('#rmc-fit'))) return;
+    const sx = px, sy = py, mx = ev.clientX, my = ev.clientY;
+    let moved = false;
+    function mv(e){
+      const dx = e.clientX - mx, dy = e.clientY - my;
+      if (!moved && Math.abs(dx) + Math.abs(dy) > 4){ moved = true; cv.classList.add('panning'); }
+      if (moved){ px = sx + dx; py = sy + dy; applyZoom(); }
+    }
+    function up(){
+      window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
+      cv.classList.remove('panning');
+    }
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+    ev.preventDefault();
+  });
+  function startDrag(ev, n, el){
+    if (ev.button !== 0) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const r = world.getBoundingClientRect();
+    const ox = (ev.clientX - r.left) / zoom - n.x, oy = (ev.clientY - r.top) / zoom - n.y;
+    let moved = false;
+    function mv(e){
+      const nx = (e.clientX - r.left) / zoom - ox, ny = (e.clientY - r.top) / zoom - oy;
+      if (!moved && Math.abs(nx - n.x) + Math.abs(ny - n.y) < 3) return;
+      moved = true;
+      n.x = Math.round(nx); n.y = Math.round(ny);
+      el.style.left = n.x + 'px'; el.style.top = n.y + 'px';
+      drawE();
+    }
+    function up(){ window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); }
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  }
+  /* fit on the nodes that matter: the used set when there is one, the whole graph otherwise */
+  let fb = null;
+  const focusIds = (DATA.highlight || []).filter(function(id){ return idx[id]; });
+  const tgt = (hl.size && focusIds.length) ? focusIds.map(function(id){ return idx[id]; }) : nodes;
+  if (tgt.length){
+    fb = {minX: 1e9, minY: 1e9, maxX: -1e9, maxY: -1e9};
+    tgt.forEach(function(n){
+      fb.minX = Math.min(fb.minX, n.x); fb.minY = Math.min(fb.minY, n.y);
+      fb.maxX = Math.max(fb.maxX, n.x + NW); fb.maxY = Math.max(fb.maxY, n.y + NH);
+    });
+  }
+  function fitView(){
+    const r = cv.getBoundingClientRect();
+    if (r.width < 60 || r.height < 60) return;
+    const minX = fb ? fb.minX : 0, minY = fb ? fb.minY : 0;
+    const fw = fb ? Math.max(1, fb.maxX - fb.minX) : bw, fh = fb ? Math.max(1, fb.maxY - fb.minY) : bh;
+    const z = Math.min(MAXZ, Math.max(MINZ, Math.min((r.width - 56) / fw, (r.height - 56) / fh, 1.25)));
+    inner.classList.add('anim');
+    zoom = z;
+    px = Math.round((r.width - fw * z) / 2 - minX * z);
+    py = Math.round((r.height - fh * z) / 2 - minY * z);
+    applyZoom();
+    setTimeout(function(){ inner.classList.remove('anim'); }, 460);
+  }
+  function zoomBtn(f){
+    const r = cv.getBoundingClientRect();
+    inner.classList.add('anim');
+    zoomAt(r.left + r.width / 2, r.top + r.height / 2, f);
+    setTimeout(function(){ inner.classList.remove('anim'); }, 460);
+  }
+  const zin = document.getElementById('rmc-zin'), zout = document.getElementById('rmc-zout');
+  if (zin) zin.addEventListener('click', function(){ zoomBtn(1.2); });
+  if (zout) zout.addEventListener('click', function(){ zoomBtn(1 / 1.2); });
+  const fitBtn = document.getElementById('rmc-fit');
+  if (fitBtn) fitBtn.addEventListener('click', fitView);
+  fitView();
+  if (hl.size){
+    for (let i = 0; i < (DATA.highlight || []).length; i++){
+      if (idx[DATA.highlight[i]]){ showNode(idx[DATA.highlight[i]]); break; }
+    }
+  }
+};
+"""
+
+_ROUT_TOGGLE_JS = """
+(function(){
+const DATA = __DATA__;
+const dd = document.getElementById('rm-dd');
+const body = document.getElementById('rm-body');
+const map = document.getElementById('rm-map');
+const graph = document.getElementById('rm-graph');
+const bMap = document.getElementById('rmb-map');
+const bGraph = document.getElementById('rmb-graph');
+let open = false, mode = 'map', built = false;
+function buildGraph(){
+  if (built) return;
+  built = true;
+  try { window.omCanvas(document.getElementById('rmc'), DATA); }
+  catch(e){ graph.innerHTML = '<p class="ghint">Graph could not be rendered.</p>'; }
+}
+function setOpen(o){
+  open = o;
+  body.style.display = o ? 'block' : 'none';
+  dd.classList.toggle('on', o);
+  if (o && mode === 'graph') buildGraph();
+}
+function setMode(m){
+  mode = m;
+  bMap.classList.toggle('on', m === 'map');
+  bGraph.classList.toggle('on', m === 'graph');
+  map.style.display = m === 'map' ? '' : 'none';
+  graph.style.display = m === 'graph' ? 'block' : 'none';
+  if (m === 'graph' && open) buildGraph();
+}
+dd.addEventListener('click', function(){ setOpen(!open); });
+bMap.addEventListener('click', function(ev){ ev.stopPropagation(); setMode('map'); });
+bGraph.addEventListener('click', function(ev){ ev.stopPropagation(); setMode('graph'); });
+})();
 """
 
 
@@ -447,11 +805,39 @@ def routing_view(res, kb):
     if not branches:
         branches = '<p class="ghint">No docs matched — upload more knowledge files.</p>'
 
+    # Collapsible context card: the route map AND the KB graph live inside a dropdown
+    # that is CLOSED by default (click to expand). The KB graph tab reuses the SAME
+    # canvas as the Designer builder tab - card nodes, bezier wires, dotted grid, drag
+    # to pan, ctrl+scroll or +/- to zoom, Fit view - with the nodes this query hands
+    # the agent glowing and every other node blurred out. Built lazily on first reveal
+    # (a canvas inside display:none has no measurable box).
+    g_nodes, g_edges = graph_data(kb)
+    gdata = {"nodes": g_nodes, "edges": g_edges, "highlight": _used_ids(kb, res),
+             "dimOthers": True,
+             "topicIcon": icon_svg("folder-tree", "#ffffff", 2),
+             "docIcon": icon_svg("file-text", "#ffffff", 2)}
+    payload = _j.dumps(gdata).replace("</", "<\\/")
+    script = _CANVAS_JS + _ROUT_TOGGLE_JS.replace("__DATA__", payload)
+    n_routed = len(res["docs"])
     body = (f'<div class="rpanel surf"><div class="rhead">{badge}'
             f'<div class="rt"><b>Context given to the agent</b><small>{esc(sub)}</small></div></div>'
-            f'<div class="rmap">{branches}</div>'
-            f'<div class="rfoot">{icon_svg("bot", "#7c7263", 2)}<span>These {len(res["docs"])} docs are pasted into the system prompt, cited as [Doc 1], [Doc 2]…</span></div></div>')
-    render(body, height=320, css=_ROUT_CSS)
+            f'<button id="rm-dd" class="rmdd" type="button">'
+            f'<span class="rmdd-ico">{icon_svg("share-2", "#1e5f4e", 2)}</span>'
+            f'<span class="rmdd-t"><b>Route map &amp; KB graph</b>'
+            f'<small>{len(order)} branches &middot; {n_routed} docs routed &middot; click to expand</small></span>'
+            f'<span class="chev">&#9656;</span></button>'
+            f'<div id="rm-body">'
+            f'<div class="rmtabs"><button id="rmb-map" class="rmtab on" type="button">{icon_svg("route", "currentColor", 2)}Route map</button>'
+            f'<button id="rmb-graph" class="rmtab" type="button">{icon_svg("share-2", "currentColor", 2)}KB graph</button></div>'
+            f'<div class="rmap" id="rm-map">{branches}</div>'
+            f'<div id="rm-graph"><div class="rmhint">Full KB graph &middot; glowing nodes are what this query hands the agent &middot; the rest is blurred out &middot; drag to pan &middot; ctrl+scroll or &plusmn; to zoom &middot; click a node to inspect, drag it to rearrange.</div>'
+            f'<div id="rmc"><div id="rmc-inner"><div id="rmc-world"><svg id="rmc-edges"></svg></div></div>'
+            f'<button id="rmc-fit" type="button">Fit view</button>'
+            f'<div id="rmc-ctrl"><button id="rmc-zout" type="button">&minus;</button><span id="rmc-zoomval">100%</span><button id="rmc-zin" type="button">+</button></div></div>'
+            f'<div class="gpanel" id="gpanel"><div class="ghint">Click any node to inspect it.</div></div></div>'
+            f'</div>'
+            f'<div class="rfoot">{icon_svg("bot", "#7c7263", 2)}<span>These {n_routed} docs are pasted into the system prompt, cited as [Doc 1], [Doc 2]…</span></div></div>')
+    render(body, height=220, css=_ROUT_CSS, script=script, alt="Routing context")
 
 
 # --------------------------------------------------------------------------- empty / error
@@ -474,3 +860,181 @@ def error_card(title, err=""):
     body = (f'<div class="ecard surf"><span class="eico" style="background:#fdeaea">{icon_svg("x", "#c02a30", 2)}</span>'
             f'<div><b>{esc(title)}</b><small>{esc(str(err)[:300])}</small></div></div>')
     render(body, height=118, css=_EC_CSS)
+
+
+# --------------------------------------------------------------------------- routing lab
+_LAB_CSS = _TOP_CSS + """
+.labwrap{display:flex;flex-direction:column;gap:12px}
+.hint{color:var(--muted);font-size:12.5px;padding:6px 2px;font-weight:600}
+.rtag{display:inline-flex;align-items:center;gap:6px;color:#fff;font-size:11.5px;font-weight:700;border-radius:999px;padding:5px 12px}
+.rtag svg{width:13px;height:13px}
+.rhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:2px}
+.rt{display:flex;flex-direction:column;gap:1px;min-width:0}
+.rt b{font-size:14.5px;overflow-wrap:anywhere}
+.rt small{font-size:11.5px;color:var(--muted);font-weight:600}
+.whygrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:9px}
+.whycell{background:var(--surface2);border:1px solid var(--line);border-radius:13px;padding:11px 13px;animation:rise .5s var(--ease) both}
+.whycell small{display:block;font-size:9.5px;font-weight:800;letter-spacing:.07em;color:var(--muted)}
+.whycell b{display:block;font-size:17px;letter-spacing:-.02em;margin-top:2px}
+.whycell em{display:block;font-style:normal;font-size:10.5px;color:var(--muted);font-weight:600;margin-top:3px;line-height:1.45}
+.cands{display:flex;flex-direction:column;gap:7px}
+.cand{display:grid;grid-template-columns:12px 1fr 120px;gap:10px;align-items:center;padding:9px 12px;border-radius:12px;background:#fff;border:1px solid var(--line);animation:rise .5s var(--ease) both}
+.cand.win{border-color:var(--ink);background:#eef6f0;box-shadow:0 0 0 3px rgba(30,95,78,.08)}
+.cdot{width:10px;height:10px;border-radius:4px;flex:none}
+.candtxt{min-width:0}
+.candpath{font-size:12.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.candsub{font-size:10.5px;color:var(--muted);font-weight:600;margin-top:1px}
+.btrack{height:8px;border-radius:999px;background:var(--surface2);border:1px solid var(--line);overflow:hidden;margin-top:4px}
+.bfill{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--ink2),var(--hyb));transform-origin:0 50%;animation:fillbar .9s var(--ease) both}
+.candval{text-align:right;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.5}
+.candval small{display:block;font-size:9px;font-weight:800;color:var(--muted);letter-spacing:.05em}
+"""
+
+
+def lab_view(query, expl, kb):
+    """Routing lab result: the winning branch, the blend arithmetic that picked it and the
+    runner-up branches it beat - the routing decision only, no LLM answer."""
+    res = expl["result"]
+    cands = expl.get("candidates") or []
+    win = expl.get("winner")
+    if res["mode"] == "topic":
+        badge = f'<span class="rtag" style="background:var(--hyb)">{icon_svg("route", "#ffffff", 2)}Topic routing</span>'
+        path = " \u203a ".join(res.get("path") or [])
+    else:
+        badge = f'<span class="rtag" style="background:var(--sem)">{icon_svg("search", "#ffffff", 2)}Semantic fallback</span>'
+        path = "no branch cleared the similarity floor - nearest docs from anywhere"
+    why = ""
+    if win:
+        runner = expl.get("runner") or {}
+        if expl.get("specificity"):
+            note = "won the near-tie on specificity - the deepest branch"
+        elif runner:
+            note = f"beat the runner-up by {win['blend'] - runner.get('blend', win['blend']):.3f}"
+        else:
+            note = "the only branch with documents in scope"
+        why = (f'<div class="whygrid" style="margin-bottom:2px">'
+               f'<div class="whycell" style="animation-delay:.05s"><small>TOPIC SIMILARITY &times; 0.45</small><b class="mono">{win["topic_score"]:.3f}</b><em>name + description vs the question</em></div>'
+               f'<div class="whycell" style="animation-delay:.13s"><small>BEST DOCUMENT &times; 0.55</small><b class="mono">{win["doc_score"]:.3f}</b><em>strongest document under the branch</em></div>'
+               f'<div class="whycell" style="animation-delay:.21s"><small>WINNING BLEND</small><b class="mono">{win["blend"]:.3f}</b><em>{esc(note)}</em></div>'
+               f'<div class="whycell" style="animation-delay:.29s"><small>DOCS THE AGENT GETS</small><b class="mono">{len(res.get("docs") or [])}</b><em>everything under the branch, capped by the sidebar limit</em></div></div>')
+    top = max((c["blend"] for c in cands), default=1.0) or 1.0
+    rows = ""
+    for i, c in enumerate(cands[:5]):
+        is_win = res.get("topic") == c["id"]
+        pct = max(6, min(100, round(100 * c["blend"] / top)))
+        name = esc(" \u203a ".join(topic_path_names(kb, c["id"])) or c["id"])
+        sub = f"topic {c['topic_score']:.3f} \u00b7 best doc {c['doc_score']:.3f} \u00b7 {c['docs']} docs in scope"
+        tag = "WINNER" if is_win else f"level {c['depth']}"
+        # precomputed: a \u escape INSIDE f-string braces is a SyntaxError before Python 3.12,
+        # and the app runtime is older than the scratch session that compiled clean
+        prefix = "\u25b8 " if is_win else ""
+        rows += (f'<div class="cand{" win" if is_win else ""}" style="animation-delay:{.08 + i * .07:.2f}s">'
+                 f'<span class="cdot" style="background:{topic_color(kb, c["id"])}"></span>'
+                 f'<div class="candtxt"><div class="candpath">{prefix}{name}</div>'
+                 f'<div class="candsub">{esc(sub)}</div>'
+                 f'<div class="btrack"><span class="bfill" style="width:{pct}%"></span></div></div>'
+                 f'<div class="candval mono">{c["blend"]:.3f}<small>{esc(tag)}</small></div></div>')
+    rows = rows or '<p class="hint">No candidate branches - attach documents to topics first.</p>'
+    body = (f'<div class="labwrap surf" style="padding:16px 18px">'
+            f'<div class="rhead">{badge}<div class="rt"><b>{esc(query)}</b><small>{esc(path)}</small></div></div>'
+            f'{why}'
+            f'<div class="cands" style="margin-top:2px">{rows}</div></div>')
+    render(body, height=480, css=_LAB_CSS, alt="Routing trace")
+
+
+# --------------------------------------------------------------------------- health scan
+_HEALTH_CSS = _TOP_CSS + """
+.hwrap{display:flex;flex-direction:column;gap:12px}
+.hgrid{display:grid;grid-template-columns:172px 1fr;gap:16px;align-items:center;padding:16px 18px}
+@media(max-width:640px){.hgrid{grid-template-columns:1fr;justify-items:center}}
+.ring{position:relative;width:172px;height:172px;flex:none}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:13;stroke-linecap:round}
+.ring .rtrack{stroke:var(--surface2)}
+.ring .rprog{stroke:url(#hgrad);stroke-dasharray:339.3;stroke-dashoffset:339.3;animation:ringin 1.2s var(--ease) .2s both}
+@keyframes ringin{to{stroke-dashoffset:__OFF__}}
+.rlabel{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
+.rlabel b{font-size:34px;letter-spacing:-.03em}
+.rlabel small{font-size:10px;font-weight:800;letter-spacing:.06em;color:var(--muted)}
+.hmeta{display:flex;flex-direction:column;gap:8px;min-width:0}
+.hgrade{font-size:21px;letter-spacing:-.02em;display:flex;align-items:center;gap:9px}
+.hgrade svg{width:19px;height:19px;flex:none}
+.hsub{font-size:12.5px;color:var(--muted);font-weight:600;line-height:1.65}
+.checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:9px}
+.chk{display:flex;gap:9px;align-items:flex-start;padding:10px 12px;border-radius:12px;background:#fff;border:1px solid var(--line);animation:rise .5s var(--ease) both}
+.chk.ok{border-color:#d6e6dc}
+.chk-ico{width:26px;height:26px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none}
+.chk-ico svg{width:13px;height:13px}
+.chk b{font-size:12.5px;display:block}
+.chk small{font-size:10.5px;color:var(--muted);font-weight:600;line-height:1.45;display:block;margin-top:2px}
+.issues{display:flex;flex-direction:column;gap:9px}
+.issue{display:flex;gap:12px;padding:13px 15px;border-radius:13px;background:#fff;border:1px solid var(--line);border-left-width:4px;animation:rise .5s var(--ease) both}
+.issue.bad{border-left-color:#d64550}
+.issue.warn{border-left-color:#d97706}
+.issue.info{border-left-color:#9d5bd2}
+.issue-ico{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;flex:none}
+.issue-ico svg{width:15px;height:15px}
+.issue-body{min-width:0}
+.issue b{font-size:13.5px}
+.issue small{display:block;font-size:11.5px;color:var(--muted);font-weight:600;margin-top:2px;line-height:1.5}
+.ilist{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.ichip{font-size:10.5px;font-weight:650;color:var(--muted);background:var(--surface2);border:1px solid var(--line);border-radius:999px;padding:3px 9px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+"""
+
+_SEV_META = {"bad": ("#d64550", "#fdeaea"), "warn": ("#d97706", "#fdf3e3"), "info": ("#9d5bd2", "#f3ebfa")}
+
+
+def health_view(report):
+    """The Health tab: an animated score ring + grade, a checklist grid (one card per
+    scan check) and severity-coded issue cards. Pure presentation of scan_kb output."""
+    score = int(report.get("score") or 0)
+    counts = report.get("counts") or {}
+    checks = report.get("checks") or []
+    issues = report.get("issues") or []
+    if score >= 90:
+        grade, gcol, gico = "Excellent shape", "#1e5f4e", "sparkles"
+    elif score >= 70:
+        grade, gcol, gico = "Healthy, minor cleanup", "#0d9488", "check"
+    else:
+        grade, gcol, gico = "Needs attention", "#d97706", "bell"
+    n_bad = len([i for i in issues if i["sev"] == "bad"])
+    n_warn = len([i for i in issues if i["sev"] == "warn"])
+    n_info = len([i for i in issues if i["sev"] == "info"])
+    if not n_bad:
+        extra = "nothing is broken - " + (f"{n_warn} warning(s) to consider" if n_warn
+                                           else "the graph is fully consistent")
+    else:
+        extra = ""
+    off = 339.3 * (1 - score / 100)
+    css = _HEALTH_CSS.replace("__OFF__", f"{off:.1f}")
+    chks = ""
+    for i, c in enumerate(checks):
+        col = "#1e5f4e" if c.get("ok") else "#d64550"
+        chks += (f'<div class="chk{" ok" if c.get("ok") else ""}" style="animation-delay:{.05 + i * .04:.2f}s">'
+                 f'<span class="chk-ico" style="background:{col}1a">{icon_svg("check" if c.get("ok") else "x", col, 2.4)}</span>'
+                 f'<div><b>{esc(c.get("label") or "")}</b><small>{esc(c.get("detail") or "")}</small></div></div>')
+    cards = ""
+    for i, iss in enumerate(issues):
+        col, bg = _SEV_META.get(iss.get("sev"), _SEV_META["warn"])
+        chips = "".join(f'<span class="ichip" title="{esc(it)}">{esc(it)}</span>'
+                        for it in (iss.get("items") or [])[:10])
+        cards += (f'<div class="issue {esc(iss.get("sev") or "warn")}" style="animation-delay:{.1 + i * .08:.2f}s">'
+                  f'<span class="issue-ico" style="background:{bg}">{icon_svg(iss.get("icon") or "bell", col, 2)}</span>'
+                  f'<div class="issue-body"><b>{esc(iss.get("title") or "")}</b>'
+                  f'<small>{esc(iss.get("detail") or "")}</small>'
+                  f'<div class="ilist">{chips}</div></div></div>')
+    body = (f'<div class="hwrap">'
+            f'<div class="hgrid surf"><div class="ring">'
+            f'<svg viewBox="0 0 120 120"><defs><linearGradient id="hgrad" x1="0" y1="0" x2="1" y2="1">'
+            f'<stop offset="0%" stop-color="#0d9488"/><stop offset="100%" stop-color="#9d5bd2"/></linearGradient></defs>'
+            f'<circle class="rtrack" cx="60" cy="60" r="54"/><circle class="rprog" cx="60" cy="60" r="54"/></svg>'
+            f'<div class="rlabel"><b class="mono"><span data-count="{score}" data-dur="1100" data-delay="250">0</span></b><small>HEALTH SCORE</small></div></div>'
+            f'<div class="hmeta"><div class="hgrade" style="color:{gcol}">{icon_svg(gico, gcol, 2)}{esc(grade)}</div>'
+            f'<div class="hsub">{n_bad} problem(s) &middot; {n_warn} warning(s) &middot; {n_info} note(s) across '
+            f'{int(counts.get("topics") or 0)} topics, {int(counts.get("docs") or 0)} documents and '
+            f'{int(counts.get("groups") or 0)} groups.{esc(chr(10) + extra if extra else "")}'
+            f'<br>Fix issues in the Designer tab, then run the checkup again.</div></div></div>'
+            f'<div class="checks">{chks}</div>'
+            + (f'<div class="issues">{cards}</div>' if cards else "")
+            + '</div>')
+    render(body, height=560, css=css, alt="Knowledge base health report")

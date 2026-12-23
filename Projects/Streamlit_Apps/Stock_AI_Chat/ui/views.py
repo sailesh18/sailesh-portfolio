@@ -167,14 +167,21 @@ def src_label(source):
     return "Feed idle · market closed", "idle"
 
 
-def portfolio_snapshot(records, totals, source="off"):
+def portfolio_snapshot(records, totals, source="off", funds=None):
     _lb, _lb_cls = src_label(source)
     pnl = float(totals.get("pnl") or 0.0)
     pnl_pct = float(totals.get("pnl_pct") or 0.0)
     day = float(totals.get("day_pnl") or 0.0)
     pnl_cls = "pos" if pnl >= 0 else "neg"
     day_cls = "pos" if day >= 0 else "neg"
+    purse = None if funds is None else max(0.0, float(funds.get("available_cash") or 0.0))
     chips = "".join(_hold_chip(r) for r in records) or '<div class="hchip"><small>no holdings yet</small></div>'
+    purse_stat = (f"""
+    <div class="stat"><div class="stat-ico i-coins"></div><div>
+      <div class="stat-label">Purse · available cash</div>
+      <div class="stat-value">{_count(purse, 0, RUPEE)}</div>
+      <div class="stat-sub mut">funds ready to trade</div></div></div>""" if purse is not None
+        else "")
     html = f"""
 <div class="snap surf">
   <div class="live-badge {_lb_cls}" data-p="src">● {_lb}</div>
@@ -193,11 +200,12 @@ def portfolio_snapshot(records, totals, source="off"):
       <div class="stat-label">Today</div>
       <div class="stat-value {day_cls}" data-p="dayv">{_count(abs(day), 0, RUPEE if day >= 0 else "-" + RUPEE, p="day")}</div>
       <div class="stat-sub {day_cls}" data-p="days">vs previous close</div></div></div>
+    {purse_stat}
   </div>
   <div class="chips">{chips}</div>
 </div>"""
     rows = math.ceil(max(1, len(records)) / 4)
-    height = 210 + rows * 58
+    height = 210 + rows * 58 + (58 if purse is not None else 0)
     return html, _SNAP_CSS, height
 
 

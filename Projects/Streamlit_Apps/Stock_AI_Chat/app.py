@@ -20,7 +20,7 @@ from ui import views
 from ui.theme import (inject_global_css, inject_parent_fx, inject_sidebar_state,
                       render, render_bridge)
 
-st.set_page_config(page_title="Stock AI - Portfolio Analyst", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Stock AI - Portfolio Analyst", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
 
 WELCOME = (
     "**Hi, I'm your portfolio analyst.** I pull **live quotes, daily candles and your "
@@ -114,6 +114,15 @@ def resolve_symbol_cached(query):
     hit = get_broker().search_best(query)
     return {"tradingsymbol": hit.get("tradingsymbol"),
             "symboltoken": hit.get("symboltoken")} if hit else None
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_funds():
+    """The purse: available cash from Angel One; None when it can't be read."""
+    try:
+        return get_broker().funds()
+    except Exception:  # noqa: BLE001 - the purse display must never break the page
+        return None
 
 
 def _resolve_symbol(raw):
@@ -225,7 +234,7 @@ def detect_symbol(prompt, records):
     return None
 
 
-def portfolio_context(records, totals):
+def portfolio_context(records, totals, funds=None):
     """Markdown table of the live portfolio for the system prompt."""
     if not records:
         return "# Your portfolio\nNo holdings found in this Angel One account."
@@ -235,6 +244,9 @@ def portfolio_context(records, totals):
              f"day P&L \u20b9{totals['day_pnl']:,.0f}",
              "| Symbol | Qty | Avg | LTP | All-time % | Day % |",
              "| --- | --- | --- | --- | --- | --- |"]
+    if funds is not None:
+        lines.insert(2, f"Available cash (purse) \u20b9{float(funds.get('available_cash') or 0):,.2f} "
+                        "- any BUY draft must fit inside this budget.")
     for r in records:
         lines.append(
             f"| {r['tradingsymbol']} | {int(float(r['quantity']))} | \u20b9{float(r['averageprice']):.2f} "
@@ -258,7 +270,7 @@ def build_context(prompt, records, totals):
         except Exception as exc:  # noqa: BLE001
             blocks.append(f"(live data for {symbol} unavailable: {exc})")
     if st.session_state["holdings_ctx"] or sym is None:
-        blocks.append(portfolio_context(records, totals))
+        blocks.append(portfolio_context(records, totals, load_funds()))
     return "\n\n".join(blocks)
 
 
@@ -373,6 +385,14 @@ if broker_ok and records:
     except Exception:  # noqa: BLE001 - the feed must never break the page
         pass
 
+# the purse: available cash to trade (read-only, cached briefly)
+funds = None
+if broker_ok:
+    try:
+        funds = load_funds()
+    except Exception:  # noqa: BLE001 - never break the page on funds
+        funds = None
+
 # ----------------------------------------------------------------- sidebar
 with st.sidebar:
     st.markdown('<div class="sb-label">Analyst</div>', unsafe_allow_html=True)
@@ -423,7 +443,8 @@ render(html, height=92, css=css, script=_MARK_TOP)
 
 if broker_ok:
     html, css, height = views.portfolio_snapshot(records, totals,
-                                                 source=_snap.get("source", "off"))
+                                                 source=_snap.get("source", "off"),
+                                                 funds=funds)
     render(html, height=height, css=css, script=_MARK_SNAP)
     live_bridge()
 else:
