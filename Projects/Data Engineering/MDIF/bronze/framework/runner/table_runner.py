@@ -9,19 +9,23 @@ Usage (as a job spark_python_task):
         [--steps landing,raw_trusted] [--layer-root /Workspace/.../MDIF/bronze]
 """
 
+# %%
 import argparse
 import sys
+from datetime import datetime
 
 DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/bronze"
 )
+# %%
 
 
 def bootstrap(layer_root: str) -> None:
     """Make the bronze framework package importable from the workspace folder."""
     if layer_root not in sys.path:
         sys.path.insert(0, layer_root)
+# %%
 
 
 def main() -> int:
@@ -31,6 +35,8 @@ def main() -> int:
     parser.add_argument("--steps", default="landing,raw_trusted",
                         help="Comma-separated bronze steps to run")
     parser.add_argument("--layer-root", default=DEFAULT_LAYER_ROOT)
+    parser.add_argument("--run-as-date", default="",
+                        help="YYYY-MM-DD: treat this run as of that past date (empty = today)")
     args = parser.parse_args()
 
     bootstrap(args.layer_root)
@@ -56,6 +62,13 @@ def main() -> int:
     from pyspark.sql import SparkSession
     spark = SparkSession.builder.getOrCreate()
     ctx = audit_mod.get_run_context(spark)
+    if args.run_as_date:
+        try:
+            datetime.strptime(args.run_as_date, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError(
+                f"run_as_date must be YYYY-MM-DD, got '{args.run_as_date}'")
+        ctx["run_as_date"] = args.run_as_date
 
     step_funcs = {"landing": run_landing, "raw_trusted": run_raw_trusted}
     requested = [s.strip() for s in args.steps.split(",") if s.strip()]

@@ -5,6 +5,7 @@ Layout:
     bronze/metadata/<source>/<table>.json   -> table-level metadata
 """
 
+# %%
 import json
 from pathlib import Path
 
@@ -15,13 +16,16 @@ log = get_logger("mdif.bronze.metadata")
 REQUIRED_SOURCE_FIELDS = {"source_name", "source_type", "connection"}
 REQUIRED_TABLE_FIELDS = {"table_name", "source"}
 
-DEFAULT_LANDING_VOLUME = "/Volumes/workspace/default/mdif_bronze_landing"
-DEFAULT_RAW_TRUSTED_VOLUME = "/Volumes/workspace/default/mdif_bronze_raw_trusted"
+DEFAULT_LANDING_VOLUME = "/Volumes/workspace/mdif_bronze/landing"
+DEFAULT_RAW_TRUSTED_VOLUME = "/Volumes/workspace/mdif_bronze/raw_trusted"
+DEFAULT_RAW_TRUSTED_TARGETS = {"catalog": "workspace", "schema": "mdif_bronze"}
 DEFAULT_AUDIT_TABLE = "workspace.mdif_audit.mdif_ingestion_audit"
+# %%
 
 
 class MetadataError(Exception):
     """Raised when a metadata file is missing, invalid or inconsistent."""
+# %%
 
 
 def _read_json(path: Path) -> dict:
@@ -31,10 +35,12 @@ def _read_json(path: Path) -> dict:
         return json.loads(path.read_text())
     except json.JSONDecodeError as exc:
         raise MetadataError(f"Invalid JSON in {path}: {exc}") from exc
+# %%
 
 
 def metadata_root(layer_root) -> Path:
     return Path(layer_root) / "metadata"
+# %%
 
 
 def source_folder(layer_root, source) -> Path:
@@ -42,6 +48,7 @@ def source_folder(layer_root, source) -> Path:
     if not folder.is_dir():
         raise MetadataError(f"Source metadata folder not found: {folder}")
     return folder
+# %%
 
 
 def list_tables(layer_root, source) -> list:
@@ -51,6 +58,7 @@ def list_tables(layer_root, source) -> list:
     if not tables:
         raise MetadataError(f"No table metadata files in {folder} (expected <table>.json)")
     return tables
+# %%
 
 
 def load_source(layer_root, source) -> dict:
@@ -66,13 +74,19 @@ def load_source(layer_root, source) -> dict:
 
     data["landing"] = data.get("landing") or {}
     data["landing"].setdefault("volume", DEFAULT_LANDING_VOLUME)
+
     data["raw_trusted"] = data.get("raw_trusted") or {}
     data["raw_trusted"].setdefault("volume", DEFAULT_RAW_TRUSTED_VOLUME)
+    data["raw_trusted"]["target"] = {
+        **DEFAULT_RAW_TRUSTED_TARGETS,
+        **(data["raw_trusted"].get("target") or {}),
+    }
 
     data["audit"] = data.get("audit") or {}
     data["audit"].setdefault("table", DEFAULT_AUDIT_TABLE)
     data.setdefault("max_concurrency", 4)
     return data
+# %%
 
 
 def load_table(layer_root, source, table) -> dict:
@@ -84,6 +98,7 @@ def load_table(layer_root, source, table) -> dict:
     if data["table_name"] != table:
         raise MetadataError(f"table_name '{data['table_name']}' != file name '{table}'")
     return data
+# %%
 
 
 def load_all(layer_root, source) -> dict:
@@ -93,18 +108,28 @@ def load_all(layer_root, source) -> dict:
 
 
 # ---------------------------------------------------------------- paths
+# %%
 
 
 def landing_path(src, tbl) -> str:
     """CSV landing folder for a table: <landing_volume>/<source>/<table>/"""
     vol = src["landing"]["volume"].rstrip("/")
     return f"{vol}/{src['source_name']}/{tbl['table_name']}"
+# %%
 
 
 def raw_trusted_path(src, tbl) -> str:
-    """Raw-trusted Delta folder for a table: <raw_trusted_volume>/<source>/<table>/"""
+    """Legacy volume path for raw-trusted Delta (superseded by UC tables)."""
     vol = src["raw_trusted"]["volume"].rstrip("/")
     return f"{vol}/{src['source_name']}/{tbl['table_name']}"
+# %%
+
+
+def raw_trusted_table(src, tbl) -> str:
+    """Raw-trusted Unity Catalog table: <catalog>.<schema>.<source>_<table>."""
+    t = src["raw_trusted"]["target"]
+    return f"{t['catalog']}.{t['schema']}.{src['source_name']}_{tbl['table_name']}"
+# %%
 
 
 def source_data_path(src, tbl) -> str:

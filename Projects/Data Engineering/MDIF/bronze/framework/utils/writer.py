@@ -1,15 +1,35 @@
 """Writers for the Bronze layer.
 
-Bronze raw-trusted data lives as Delta FILES inside a Unity Catalog volume
-(DeltaTable.forPath), not as managed tables. The audit row, however, is a
-managed Unity Catalog table, so this module provides both writers.
+Bronze landing is CSV files inside a Unity Catalog volume; bronze
+raw-trusted is a MANAGED Unity Catalog Delta table (MERGE on primary
+keys, or SCD2 / append / overwrite per metadata). The audit row is also
+a managed Unity Catalog table, so this module provides volume, table
+and audit writers.
 """
 
+# %%
 from delta.tables import DeltaTable
+from pyspark.sql import functions as F
 
 from .logger import get_logger
 
 log = get_logger("mdif.bronze.writer")
+
+# never tracked by SCD2: audit/stamp columns + the SCD2 bookkeeping itself
+_SCD2_NEVER_TRACKED = ("_mdif_ingest_ts", "mdif_ingest_ts", "_mdif_source",
+                       "mdif_source", "_mdif_table", "mdif_table",
+                       "effective_from", "effective_to", "is_current")
+# %%
+
+
+def _derive_tracked(df, keys):
+    """Default tracked columns for SCD2: every business column except the
+    keys, the audit/stamp columns and the SCD2 bookkeeping. Used when
+    scd2.tracked_columns is not configured (an explicit list overrides)."""
+    cols = [c for c in df.columns if c not in keys and c not in _SCD2_NEVER_TRACKED]
+    log.info(f"scd2: tracked columns derived: {cols}")
+    return cols
+# %%
 
 
 def ensure_schema(spark, full_name: str) -> None:
@@ -18,6 +38,23 @@ def ensure_schema(spark, full_name: str) -> None:
     if len(parts) < 3:
         raise ValueError(f"Expected catalog.schema.table, got '{full_name}'")
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {'.'.join(parts[:2])}")
+# %%
+
+
+def table_exists(spark, full_name: str) -> bool:
+    """True when the Unity Catalog table exists.
+
+    On Spark Connect, table loads are deferred: they only fail when an
+    action runs. Force a tiny action (LIMIT 1 count) so a missing table
+    actually raises here instead of inside a later MERGE.
+    """
+    try:
+        spark.table(full_name).limit(1).count()
+        return True
+    except Exception as exc:
+        log.debug(f"table_exists({full_name}) -> {type(exc).__name__}: {exc}")
+        return False
+# %%
 
 
 def write_uc_table(spark, full_name: str, df, mode: str = "append") -> int:
@@ -26,6 +63,90 @@ def write_uc_table(spark, full_name: str, df, mode: str = "append") -> int:
     count = df.count()
     df.write.format("delta").mode(mode).saveAsTable(full_name)
     return count
+# %%
+
+
+def merge_uc_table(spark, full_name: str, df, keys) -> int:
+    """MERGE a dataframe into a managed Delta table on the key columns.
+
+    Falls back to an append (creating the table) when it does not exist
+    yet or no keys are configured.
+    """
+    count = df.count()
+    ensure_schema(spark, full_name)
+    if keys and table_exists(spark, full_name):
+        condition = " AND ".join(f"t.`{k}` = s.`{k}`" for k in keys)
+        target = DeltaTable.forName(spark, full_name)
+        (
+            target.alias("t")
+            .merge(df.alias("s"), condition)
+            .whenMatchedUpdateAll()
+            .whenNotMatchedInsertAll()
+            .execute()
+        )
+    else:
+        log.info(f"'{full_name}' missing or keyless; creating via append")
+        df.write.format("delta").mode("append").saveAsTable(full_name)
+    return count
+# %%
+
+
+def merge_scd2(spark, full_name: str, df, keys, tracked_columns=None) -> int:
+    """SCD type 2 upsert into a managed Unity Catalog table.
+
+    Adds effective_from / effective_to / is_current columns. Business keys
+    that are new, or whose tracked columns changed, get a fresh current
+    version; the previous version is closed (is_current=false,
+    effective_to=now). Unchanged rows are a no-op. Returns the number of
+    new versions written (0 when everything was already current).
+    """
+    if not keys:
+        raise ValueError("write_mode 'scd2' requires primary keys")
+    ensure_schema(spark, full_name)
+    tracked = list(tracked_columns or _derive_tracked(df, keys))
+
+    if not table_exists(spark, full_name):
+        out = (df
+               .withColumn("effective_from", F.current_timestamp())
+               .withColumn("effective_to", F.lit(None).cast("timestamp"))
+               .withColumn("is_current", F.lit(True)))
+        count = out.count()
+        out.write.format("delta").mode("append").saveAsTable(full_name)
+        log.info(f"scd2: initial load of '{full_name}' with {count} versions")
+        return count
+
+    current = (spark.table(full_name)
+               .where(F.col("is_current"))
+               .select(*[F.col(k) for k in keys], *[F.col(c) for c in tracked]))
+
+    joined = df.alias("s").join(current.alias("t"), on=keys, how="left")
+    is_new = F.col(f"t.`{keys[0]}`").isNull()
+    unchanged = F.lit(True)
+    for c in tracked:
+        unchanged = unchanged & F.col(f"s.`{c}`").eqNullSafe(F.col(f"t.`{c}`"))
+    to_version = joined.where(is_new | ~unchanged).select("s.*")
+    count = to_version.count()
+    if count == 0:
+        log.info(f"scd2: '{full_name}' already current - no new versions")
+        return 0
+
+    now = F.current_timestamp()
+    close_keys = to_version.select(*[F.col(k) for k in keys])
+    target = DeltaTable.forName(spark, full_name)
+    cond = " AND ".join(f"t.`{k}` = s.`{k}`" for k in keys) + " AND t.`is_current` = true"
+    (target.alias("t")
+     .merge(close_keys.alias("s"), cond)
+     .whenMatchedUpdate(set={"is_current": F.lit(False), "effective_to": now})
+     .execute())
+
+    out = (to_version
+           .withColumn("effective_from", now)
+           .withColumn("effective_to", F.lit(None).cast("timestamp"))
+           .withColumn("is_current", F.lit(True)))
+    out.write.format("delta").mode("append").saveAsTable(full_name)
+    log.info(f"scd2: {count} new versions appended to '{full_name}'")
+    return count
+# %%
 
 
 def delta_path_exists(spark, path: str) -> bool:
@@ -41,6 +162,7 @@ def delta_path_exists(spark, path: str) -> bool:
     except Exception as exc:
         log.debug(f"delta_path_exists({path}) -> {type(exc).__name__}: {exc}")
         return False
+# %%
 
 
 def write_delta_path(spark, path: str, df, mode: str = "append") -> int:
@@ -48,12 +170,13 @@ def write_delta_path(spark, path: str, df, mode: str = "append") -> int:
     count = df.count()
     df.write.format("delta").mode(mode).save(path)
     return count
+# %%
 
 
 def merge_delta_path(spark, path: str, df, keys) -> int:
     """MERGE a dataframe into the Delta lake at a volume path on the key columns."""
     count = df.count()
-    condition = " AND ".join(f"t.{k} = s.{k}" for k in keys)
+    condition = " AND ".join(f"t.`{k}` = s.`{k}`" for k in keys)
     target = DeltaTable.forPath(spark, path)
     (
         target.alias("t")

@@ -5,6 +5,7 @@ source metadata (default: workspace.mdif_audit.mdif_ingestion_audit) with the
 layer column identifying bronze / silver / gold.
 """
 
+# %%
 import os
 from datetime import datetime, timezone
 
@@ -28,7 +29,9 @@ AUDIT_SCHEMA = T.StructType([
     T.StructField("error", T.StringType()),
     T.StructField("job_id", T.StringType()),
     T.StructField("run_id", T.StringType()),
+    T.StructField("run_as_date", T.StringType()),
 ])
+# %%
 
 
 def get_run_context(spark=None) -> dict:
@@ -47,6 +50,7 @@ def get_run_context(spark=None) -> dict:
                 except Exception:
                     pass
     return ctx
+# %%
 
 
 def write_audit(spark, audit_cfg: dict, record: dict) -> None:
@@ -59,6 +63,7 @@ def write_audit(spark, audit_cfg: dict, record: dict) -> None:
         "step": "",
         "job_id": "",
         "run_id": "",
+        "run_as_date": "",
         **record,
     }
     try:
@@ -67,6 +72,10 @@ def write_audit(spark, audit_cfg: dict, record: dict) -> None:
         # valid column list - build the DDL from the individual fields.
         ddl = ", ".join(f"{f.name} {f.dataType.simpleString()}" for f in AUDIT_SCHEMA)
         spark.sql(f"CREATE TABLE IF NOT EXISTS {table} ({ddl})")
+        try:
+            spark.sql(f"ALTER TABLE {table} ADD COLUMN run_as_date STRING")
+        except Exception:
+            pass  # column already exists on older tables
         (spark.createDataFrame([row], schema=AUDIT_SCHEMA)
          .write.format("delta").mode("append").saveAsTable(table))
         log.info(f"audit: {record.get('source')}.{record.get('table')} "

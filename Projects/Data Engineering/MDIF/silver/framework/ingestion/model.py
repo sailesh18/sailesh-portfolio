@@ -1,66 +1,139 @@
-"""Silver modelling step: bronze raw-trusted Delta -> curated silver table.
+"""Silver modelling sublayer: cleaned Parquet files -> metadata-defined UC objects.
 
-For each table, driven by the 'model' block of its silver metadata:
-    derived_columns : {new_col: spark SQL expression}
-    drop_columns   : [col, ...] to remove
-    primary_keys   : identity keys (dedupe + merge condition)
-    dedupe         : keep one row per key (latest _mdif_ingest_ts)
-    dq_rules       : not_null / regex; failures go to <table>_rejected
-    write_mode     : merge (default) or append
+The UC ZONE of the silver layer. Every model object (dimension or fact)
+is defined by a JSON file in silver/metadata/<source>/models/ - NO
+modelling logic lives in code:
 
-Types and snake_case names are already enforced in bronze raw-trusted.
+    model_name          target table name (under targets catalog/schema)
+    type                dimension | fact (documentation)
+    description         free text
+    source.scope        self (default: this source's cleaned tables)
+                        | all (every cleaned table in the volume)
+    distinct_by         [col, ...] grain columns - distinct applied before
+                        deriving columns (e.g. the business key of a dim)
+    columns             [{name, expr}] output columns; expr is any Spark SQL
+                        expression over the input columns; {{source}} is
+                        substituted with the source name
+    keys                business / merge keys
+    write_mode          scd2 (default) | merge | append | overwrite
+                          - scd2:     type-2 history; a new version is
+                                      created when any tracked column
+                                      changes (default: every business
+                                      column except keys, stamps and
+                                      bookkeeping; override with
+                                      scd2.tracked_columns)
+                          - merge:    MERGE upsert on keys
+                          - append:   add rows every load (raw retention)
+                          - overwrite: full refresh of the object table
+
+The cleaned file zone appends a new snapshot per load, so inputs are
+collapsed to one row per key (freshest _mdif_ingest_ts wins) before any
+write mode runs. Users add a dimension or fact by dropping a new JSON
+into models/; the next run of the silver job builds it. No code changes.
 """
 
+# %%
+from pyspark.sql import Window
 from pyspark.sql import functions as F
 
-from ..utils.dq_checks import apply_dq_rules, dedupe
 from ..utils.logger import get_logger
-from ..utils.metadata_reader import raw_trusted_path, silver_rejected_table, silver_table
-from ..utils.writer import merge_upsert, write_uc_table
+from ..utils.metadata_reader import _target, cleaned_path
+from ..utils.writer import files_path_exists, merge_scd2, merge_upsert, write_uc_table
 
 log = get_logger("mdif.silver.model")
+# %%
 
 
-def run_model(spark, src, tbl, ctx=None):
-    """Model one table. Returns a result dict for the audit row."""
-    cfg = tbl.get("model") or {}
+def _substitute(expr: str, source: str) -> str:
+    """Replace {{source}} in a column expression with the source name."""
+    return expr.replace("{{source}}", source)
+# %%
 
-    source = raw_trusted_path(src, tbl)
-    df = spark.read.format("delta").load(source)
-    rows_read = df.count()
 
-    # ---- data modelling -------------------------------------------------
-    for name, expr in (cfg.get("derived_columns") or {}).items():
-        df = df.withColumn(name, F.expr(expr))
-        log.info(f"derived column {name} <- {expr}")
+def _input_frame(spark, src, tables, scope: str):
+    """Union the cleaned Parquet zones a model object reads from (self|all)."""
+    if scope == "all":
+        from databricks.sdk.runtime import dbutils
+        root = src["clean"]["volume"].rstrip("/")
+        paths = []
+        for entry in dbutils.fs.ls(root):
+            name = entry.path.rstrip("/").rsplit("/", 1)[-1]
+            if name.startswith("_") or name.endswith("_rejected"):
+                continue
+            paths.append(f"{root}/{name}")
+    else:  # self: only this source's cleaned tables
+        paths = [cleaned_path(src, t) for t in tables]
 
-    for col in (cfg.get("drop_columns") or []):
-        if col in df.columns:
-            df = df.drop(col)
+    frames = []
+    for path in paths:
+        if files_path_exists(spark, path):
+            frames.append(spark.read.format("parquet").load(path))
+        else:
+            log.warning(f"cleaned data missing at {path}, skipped")
+    if not frames:
+        raise RuntimeError(f"no cleaned tables found for scope '{scope}'")
 
-    keys = cfg.get("primary_keys") or []
-    if cfg.get("dedupe", True) and keys:
-        before = df.count()
-        df = dedupe(df, keys, order_col="_mdif_ingest_ts")
-        log.info(f"dedupe on {keys}: {before} -> {df.count()} rows")
+    df = frames[0]
+    for extra in frames[1:]:
+        df = df.unionByName(extra)
+    return df
+# %%
 
-    # ---- data quality ---------------------------------------------------
-    valid, rejected = apply_dq_rules(df, cfg.get("dq_rules"))
-    rows_rejected = rejected.count()
-    if rows_rejected:
-        target_rej = silver_rejected_table(src, tbl)
-        write_uc_table(spark, target_rej, rejected, mode="append")
-        log.warning(f"{rows_rejected} rows quarantined in {target_rej}")
 
-    # ---- write ----------------------------------------------------------
-    mode = cfg.get("write_mode", "merge")
-    target = silver_table(src, tbl)
-    if mode == "merge" and keys:
-        rows_written = merge_upsert(spark, target, valid, keys)
-    else:
-        rows_written = write_uc_table(spark, target, valid, mode="append")
+def run_models(spark, src, tables, models, ctx=None):
+    """Run every metadata-defined model object for a source.
 
-    log.info(f"model {source} -> {target}: {rows_read} read, "
-             f"{rows_written} written, {rows_rejected} rejected (mode={mode})")
-    return {"skipped": False, "target": target, "rows_read": rows_read,
-            "rows_written": rows_written, "rows_rejected": rows_rejected}
+    Returns {model_name: {"target", "rows_read", "rows_written"}}.
+    """
+    results = {}
+    for spec in models:
+        name = spec["model_name"]
+        target = _target(src, name)
+        scope = (spec.get("source") or {}).get("scope", "self")
+
+        df = _input_frame(spark, src, tables, scope)
+        rows_read = df.count()
+
+        dist = spec.get("distinct_by") or []
+        if dist:
+            df = df.select(*dist).distinct()
+
+        for col in spec.get("columns") or []:
+            df = df.withColumn(col["name"],
+                               F.expr(_substitute(col["expr"], src["source_name"])))
+        out_cols = [c["name"] for c in spec.get("columns") or []]
+        if not out_cols:
+            raise ValueError(f"model '{name}': columns list is empty")
+        df = df.select(*out_cols)
+
+        keys = spec.get("keys") or []
+        # the cleaned file zone appends every load: collapse to one row per
+        # key (freshest _mdif_ingest_ts wins) so writes see unique keys
+        if keys:
+            if "_mdif_ingest_ts" in df.columns:
+                w = Window.partitionBy(*keys).orderBy(F.col("_mdif_ingest_ts").desc())
+                df = (df.withColumn("_mdif_rn", F.row_number().over(w))
+                      .filter("_mdif_rn = 1").drop("_mdif_rn"))
+            else:
+                df = df.dropDuplicates(keys)
+
+        mode = spec.get("write_mode", "scd2")
+        if mode == "scd2":
+            if not keys:
+                raise ValueError(f"model '{name}': write_mode scd2 requires keys")
+            scd = spec.get("scd2") or {}
+            written = merge_scd2(spark, target, df, keys,
+                                 tracked_columns=scd.get("tracked_columns"))
+        elif mode == "merge" and keys:
+            written = merge_upsert(spark, target, df, keys)
+        elif mode in ("append", "overwrite"):
+            written = write_uc_table(spark, target, df, mode=mode)
+        else:
+            raise ValueError(
+                f"model '{name}': write_mode '{mode}' not supported "
+                f"(scd2 | merge | append | overwrite; scd2/merge need keys)")
+
+        log.info(f"model '{name}' (scope={scope}): {rows_read} rows in, "
+                 f"{written} written -> {target} (mode={mode})")
+        results[name] = {"target": target, "rows_read": rows_read, "rows_written": written}
+    return results

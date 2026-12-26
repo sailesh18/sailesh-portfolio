@@ -1,0 +1,26 @@
+{
+  "source_name": "fundamentals",
+  "source_type": "api",
+  "connection": {
+    "provider": "angel_one",
+    "secrets_scope": "workspace.angel_one",
+    "exchange": "NSE"
+  },
+  "landing": {
+    "volume": "/Volumes/workspace/mdif_bronze/landing"
+  },
+  "raw_trusted": {
+    "target": {
+      "catalog": "workspace",
+      "schema": "mdif_bronze"
+    }
+  },
+  "audit": {
+    "table": "workspace.mdif_audit.mdif_ingestion_audit"
+  },
+  "schedule": {
+    "quartz_cron_expression": "0 30 8 * * ?",
+    "timezone_id": "Asia/Kolkata"
+  },
+  "max_concurrency": 1
+}

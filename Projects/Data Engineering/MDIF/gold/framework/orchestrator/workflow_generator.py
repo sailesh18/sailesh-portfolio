@@ -8,11 +8,15 @@ metadata files and creates (or idempotently updates) a Lakeflow Job
     build_reports   -> For Each task running one table_runner iteration per
                        report, in parallel (concurrency from _source.json)
 
+The generated job accepts an optional 'mdif_table' parameter: when set,
+only that report is processed; when empty, all reports run.
+
 Usage (as a job spark_python_task):
     python workflow_generator.py --source retail_sales \
         [--concurrency N] [--dry-run] [--layer-root .../MDIF/gold]
 """
 
+# %%
 import argparse
 import json
 import sys
@@ -21,6 +25,7 @@ DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/gold"
 )
+# %%
 
 
 def build_job_settings(layer_root, source, src, tables, concurrency):
@@ -32,7 +37,9 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
             "python_file": f"{layer_root}/framework/orchestrator/discover_tables.py",
             "parameters": [
                 "--source", "{{job.parameters.mdif_source}}",
+                "--table", "{{job.parameters.mdif_table}}",
                 "--layer-root", layer_root,
+                "--run-as-date", "{{job.parameters.run_as_date}}",
             ],
         },
     }
@@ -51,6 +58,7 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
                         "--source", "{{job.parameters.mdif_source}}",
                         "--table", "{{input}}",
                         "--layer-root", layer_root,
+                        "--run-as-date", "{{job.parameters.run_as_date}}",
                     ],
                 },
             },
@@ -64,7 +72,11 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
             f"after metadata changes."
         ),
         "max_concurrent_runs": 1,
-        "parameters": [{"name": "mdif_source", "default": source}],
+        "parameters": [
+            {"name": "mdif_source", "default": source},
+            {"name": "mdif_table", "default": ""},
+            {"name": "run_as_date", "default": ""},
+        ],
         "tasks": [discover, ingest],
         "environments": [{"environment_key": "default", "spec": {"client": "2"}}],
     }
@@ -76,6 +88,7 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
             "pause_status": "UNPAUSED",
         }
     return settings
+# %%
 
 
 def upsert_job(w, settings):
@@ -93,6 +106,7 @@ def upsert_job(w, settings):
         return job_id, "updated"
     created = w.api_client.do("POST", "/api/2.1/jobs/create", body=settings)
     return created["job_id"], "created"
+# %%
 
 
 def main() -> int:

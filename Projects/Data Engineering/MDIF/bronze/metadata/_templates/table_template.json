@@ -4,7 +4,9 @@
   "source": {
     "path": "<relative_or_absolute_path>.csv",
     "format": "csv",
-    "options": { "header": true },
+    "options": {
+      "header": true
+    },
     "incremental": {
       "enabled": false,
       "watermark_column": null
@@ -18,12 +20,11 @@
     "enabled": true,
     "standardize_columns": true,
     "trim_strings": true,
-    "column_casts": {
-      "<column>": "date",
-      "<column>": "double"
-    },
-    "primary_keys": [],
+    "infer_schema": true,
+    "primary_keys": [
+      "<key>"
+    ],
     "dedupe": false,
-    "write_mode": "merge"
+    "write_mode": "scd2"
   }
 }

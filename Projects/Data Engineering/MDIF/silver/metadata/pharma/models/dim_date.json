@@ -1,0 +1,49 @@
+{
+  "model_name": "dim_date",
+  "type": "dimension",
+  "description": "One row per trading day with calendar attributes.",
+  "source": {
+    "scope": "self"
+  },
+  "distinct_by": [
+    "trade_date"
+  ],
+  "columns": [
+    {
+      "name": "date_key",
+      "expr": "cast(date_format(trade_date, 'yyyyMMdd') as int)"
+    },
+    {
+      "name": "trade_date",
+      "expr": "trade_date"
+    },
+    {
+      "name": "year",
+      "expr": "year(trade_date)"
+    },
+    {
+      "name": "quarter",
+      "expr": "quarter(trade_date)"
+    },
+    {
+      "name": "month",
+      "expr": "month(trade_date)"
+    },
+    {
+      "name": "month_name",
+      "expr": "date_format(trade_date, 'MMMM')"
+    },
+    {
+      "name": "day_of_week",
+      "expr": "dayofweek(trade_date)"
+    },
+    {
+      "name": "is_weekend",
+      "expr": "dayofweek(trade_date) in (1, 7)"
+    }
+  ],
+  "keys": [
+    "date_key"
+  ],
+  "write_mode": "scd2"
+}

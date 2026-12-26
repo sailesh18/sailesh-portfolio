@@ -1,0 +1,52 @@
+{
+  "model_name": "fact_daily_candles",
+  "type": "fact",
+  "description": "One row per stock per trading day; OHLCV restatements versioned via SCD2.",
+  "source": {
+    "scope": "self"
+  },
+  "distinct_by": [],
+  "columns": [
+    {
+      "name": "stock_key",
+      "expr": "hash(symbol)"
+    },
+    {
+      "name": "date_key",
+      "expr": "cast(date_format(trade_date, 'yyyyMMdd') as int)"
+    },
+    {
+      "name": "symbol",
+      "expr": "symbol"
+    },
+    {
+      "name": "open",
+      "expr": "open"
+    },
+    {
+      "name": "high",
+      "expr": "high"
+    },
+    {
+      "name": "low",
+      "expr": "low"
+    },
+    {
+      "name": "close",
+      "expr": "close"
+    },
+    {
+      "name": "volume",
+      "expr": "volume"
+    },
+    {
+      "name": "_mdif_ingest_ts",
+      "expr": "_mdif_ingest_ts"
+    }
+  ],
+  "keys": [
+    "stock_key",
+    "date_key"
+  ],
+  "write_mode": "scd2"
+}

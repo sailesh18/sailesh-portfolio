@@ -1,11 +1,13 @@
 """Data quality rules for the Silver modelling step."""
 
+# %%
 from pyspark.sql import Window
 from pyspark.sql import functions as F
 
 from .logger import get_logger
 
 log = get_logger("mdif.silver.dq")
+# %%
 
 
 def apply_dq_rules(df, rules: dict):
@@ -35,6 +37,7 @@ def apply_dq_rules(df, rules: dict):
     valid = df.filter(condition)
     rejected = df.filter(~condition)
     return valid, rejected
+# %%
 
 
 def dedupe(df, keys, order_col=None):

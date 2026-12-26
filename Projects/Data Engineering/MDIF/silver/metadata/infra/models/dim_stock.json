@@ -1,0 +1,29 @@
+{
+  "model_name": "dim_stock",
+  "type": "dimension",
+  "description": "One row per stock with its sector.",
+  "source": {
+    "scope": "self"
+  },
+  "distinct_by": [
+    "symbol"
+  ],
+  "columns": [
+    {
+      "name": "stock_key",
+      "expr": "hash(symbol)"
+    },
+    {
+      "name": "symbol",
+      "expr": "symbol"
+    },
+    {
+      "name": "sector",
+      "expr": "'{{source}}'"
+    }
+  ],
+  "keys": [
+    "stock_key"
+  ],
+  "write_mode": "scd2"
+}

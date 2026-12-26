@@ -2,17 +2,24 @@
 
 Given the name of a source folder under silver/metadata/, validates all its
 metadata files and creates (or idempotently updates) a Lakeflow Job
-`mdif_silver_<source>`:
+`mdif_silver_<source>` with two sublayers:
 
     discover_tables -> publishes the source's table list as a task value
-    model_tables    -> For Each task running one table_runner iteration per
-                       table, in parallel (concurrency from _source.json)
+    clean_tables    -> For Each task running one clean iteration per table
+                       (bronze UC table -> cleaned Delta in the volume)
+    build_models    -> single task running every metadata-defined model
+                       object (silver/metadata/<source>/models/*.json)
+
+The generated job accepts an optional 'mdif_table' parameter: when set,
+only that table is cleaned; when empty, all tables run. build_models
+always considers every model object of the source.
 
 Usage (as a job spark_python_task):
-    python workflow_generator.py --source retail_sales \
+    python workflow_generator.py --source banking \
         [--concurrency N] [--dry-run] [--layer-root .../MDIF/silver]
 """
 
+# %%
 import argparse
 import json
 import sys
@@ -21,6 +28,7 @@ DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/silver"
 )
+# %%
 
 
 def build_job_settings(layer_root, source, src, tables, concurrency):
@@ -32,12 +40,14 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
             "python_file": f"{layer_root}/framework/orchestrator/discover_tables.py",
             "parameters": [
                 "--source", "{{job.parameters.mdif_source}}",
+                "--table", "{{job.parameters.mdif_table}}",
                 "--layer-root", layer_root,
+                "--run-as-date", "{{job.parameters.run_as_date}}",
             ],
         },
     }
-    ingest = {
-        "task_key": "model_tables",
+    clean = {
+        "task_key": "clean_tables",
         "depends_on": [{"task_key": "discover_tables"}],
         "for_each_task": {
             "inputs": "{{tasks.discover_tables.values.tables}}",
@@ -51,21 +61,40 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
                         "--source", "{{job.parameters.mdif_source}}",
                         "--table", "{{input}}",
                         "--layer-root", layer_root,
+                        "--run-as-date", "{{job.parameters.run_as_date}}",
                     ],
                 },
             },
+        },
+    }
+    models = {
+        "task_key": "build_models",
+        "depends_on": [{"task_key": "clean_tables"}],
+        "environment_key": "default",
+        "spark_python_task": {
+            "python_file": f"{layer_root}/framework/runner/model_runner.py",
+            "parameters": [
+                "--source", "{{job.parameters.mdif_source}}",
+                "--layer-root", layer_root,
+                "--run-as-date", "{{job.parameters.run_as_date}}",
+            ],
         },
     }
     settings = {
         "name": f"mdif_silver_{source}",
         "description": (
             f"MDIF silver job for source '{source}' ({len(tables)} tables): "
-            f"data modelling from bronze raw-trusted Delta into curated "
-            f"Unity Catalog tables. Regenerate after metadata changes."
+            f"clean bronze raw-trusted UC tables into the cleaned volume, then "
+            f"build every metadata-defined model object (dimensions / facts). "
+            f"Regenerate after metadata changes."
         ),
         "max_concurrent_runs": 1,
-        "parameters": [{"name": "mdif_source", "default": source}],
-        "tasks": [discover, ingest],
+        "parameters": [
+            {"name": "mdif_source", "default": source},
+            {"name": "mdif_table", "default": ""},
+            {"name": "run_as_date", "default": ""},
+        ],
+        "tasks": [discover, clean, models],
         "environments": [{"environment_key": "default", "spec": {"client": "2"}}],
     }
     schedule = src.get("schedule")
@@ -76,6 +105,7 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
             "pause_status": "UNPAUSED",
         }
     return settings
+# %%
 
 
 def upsert_job(w, settings):
@@ -93,12 +123,13 @@ def upsert_job(w, settings):
         return job_id, "updated"
     created = w.api_client.do("POST", "/api/2.1/jobs/create", body=settings)
     return created["job_id"], "created"
+# %%
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="MDIF silver workflow generator")
     parser.add_argument("--source", required=True,
-                        help="Source folder name under silver/metadata/ (e.g. retail_sales)")
+                        help="Source folder name under silver/metadata/ (e.g. banking)")
     parser.add_argument("--concurrency", type=int, default=None,
                         help="Override max parallel tables (default: _source.json max_concurrency)")
     parser.add_argument("--dry-run", action="store_true",
@@ -117,7 +148,8 @@ def main() -> int:
     bundle = load_all(args.layer_root, args.source)  # validates everything
     src, tables = bundle["source"], bundle["tables"]
     concurrency = args.concurrency or src.get("max_concurrency", 4)
-    log.info(f"source '{args.source}': {len(tables)} tables, concurrency {concurrency}")
+    log.info(f"source '{args.source}': {len(tables)} tables, "
+             f"{len(bundle.get('models') or {})} model objects, concurrency {concurrency}")
 
     settings = build_job_settings(args.layer_root, args.source, src, tables, concurrency)
 

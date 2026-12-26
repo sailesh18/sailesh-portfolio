@@ -9,19 +9,23 @@ Usage (as a job spark_python_task):
         [--layer-root /Workspace/.../MDIF/gold]
 """
 
+# %%
 import argparse
 import sys
+from datetime import datetime
 
 DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/gold"
 )
+# %%
 
 
 def bootstrap(layer_root: str) -> None:
     """Make the gold framework package importable from the workspace folder."""
     if layer_root not in sys.path:
         sys.path.insert(0, layer_root)
+# %%
 
 
 def main() -> int:
@@ -29,6 +33,8 @@ def main() -> int:
     parser.add_argument("--source", required=True, help="Source folder name under gold/metadata/")
     parser.add_argument("--table", required=True, help="Report metadata name (file stem)")
     parser.add_argument("--layer-root", default=DEFAULT_LAYER_ROOT)
+    parser.add_argument("--run-as-date", default="",
+                        help="YYYY-MM-DD: treat this run as of that past date (empty = today)")
     args = parser.parse_args()
 
     bootstrap(args.layer_root)
@@ -53,6 +59,13 @@ def main() -> int:
     from pyspark.sql import SparkSession
     spark = SparkSession.builder.getOrCreate()
     ctx = audit_mod.get_run_context(spark)
+    if args.run_as_date:
+        try:
+            datetime.strptime(args.run_as_date, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError(
+                f"run_as_date must be YYYY-MM-DD, got '{args.run_as_date}'")
+        ctx["run_as_date"] = args.run_as_date
 
     log.info(f"running gold report for {args.source}.{args.table}")
     try:

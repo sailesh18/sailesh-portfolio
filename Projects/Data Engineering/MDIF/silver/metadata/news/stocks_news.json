@@ -1,0 +1,20 @@
+{
+  "table_name": "stocks_news",
+  "enabled": true,
+  "clean": {
+    "primary_keys": [
+      "news_key"
+    ],
+    "dedupe": true,
+    "derived_columns": {},
+    "drop_columns": [],
+    "dq_rules": {
+      "not_null": [
+        "symbol",
+        "title",
+        "news_key"
+      ],
+      "regex": {}
+    }
+  }
+}

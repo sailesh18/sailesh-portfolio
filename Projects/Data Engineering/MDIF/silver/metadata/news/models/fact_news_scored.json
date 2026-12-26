@@ -1,0 +1,47 @@
+{
+  "model_name": "fact_news_scored",
+  "type": "fact",
+  "description": "One row per news article with AI sentiment classification of the headline.",
+  "source": {
+    "scope": "self"
+  },
+  "distinct_by": [],
+  "columns": [
+    {
+      "name": "news_key",
+      "expr": "news_key"
+    },
+    {
+      "name": "symbol",
+      "expr": "symbol"
+    },
+    {
+      "name": "title",
+      "expr": "title"
+    },
+    {
+      "name": "publisher",
+      "expr": "publisher"
+    },
+    {
+      "name": "link",
+      "expr": "link"
+    },
+    {
+      "name": "published_ts",
+      "expr": "published_ts"
+    },
+    {
+      "name": "sentiment",
+      "expr": "ai_classify(title, array('positive', 'negative', 'neutral'))"
+    },
+    {
+      "name": "_mdif_ingest_ts",
+      "expr": "_mdif_ingest_ts"
+    }
+  ],
+  "keys": [
+    "news_key"
+  ],
+  "write_mode": "scd2"
+}

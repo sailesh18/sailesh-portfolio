@@ -1,7 +1,11 @@
 {
   "source_name": "<source>",
   "bronze": {
-    "raw_trusted_volume": "/Volumes/workspace/default/mdif_bronze_raw_trusted"
+    "catalog": "workspace",
+    "schema": "mdif_bronze"
+  },
+  "clean": {
+    "volume": "/Volumes/workspace/mdif_silver/cleaned"
   },
   "targets": {
     "catalog": "workspace",

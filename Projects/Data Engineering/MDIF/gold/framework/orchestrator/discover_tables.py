@@ -5,9 +5,10 @@ publishes the report list as the task value 'tables' that the For Each task
 iterates over. Adding a new report JSON to the source folder needs no job edit.
 
 Usage (as a job spark_python_task):
-    python discover_tables.py --source retail_sales [--layer-root .../MDIF/gold]
+    python discover_tables.py --source retail_sales [--table t] [--layer-root .../MDIF/gold]
 """
 
+# %%
 import argparse
 import json
 import sys
@@ -16,12 +17,17 @@ DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/gold"
 )
+# %%
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="MDIF gold report discovery")
     parser.add_argument("--source", required=True)
+    parser.add_argument("--table", default="",
+                        help="Optional single report to run (default: all reports)")
     parser.add_argument("--layer-root", default=DEFAULT_LAYER_ROOT)
+    parser.add_argument("--run-as-date", default="",
+                        help="YYYY-MM-DD past-date run (threaded by the generator; discovery itself is date-independent)")
     args = parser.parse_args()
 
     if args.layer_root not in sys.path:
@@ -32,6 +38,16 @@ def main() -> int:
 
     log = get_logger(f"mdif.gold.discover.{args.source}")
     tables = list_tables(args.layer_root, args.source)
+
+    # optional single-table override: empty mdif_table = run all tables
+    if args.table:
+        if args.table not in tables:
+            raise ValueError(
+                f"table '{args.table}' not found in source '{args.source}'; "
+                f"valid tables: {sorted(tables)}"
+            )
+        tables = [args.table]
+        log.info(f"mdif_table override: running only '{args.table}'")
 
     # fail loudly before any report task starts if a metadata file is broken
     for t in tables:

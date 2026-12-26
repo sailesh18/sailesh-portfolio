@@ -1,0 +1,99 @@
+{
+  "model_name": "dim_stock_fundamentals",
+  "type": "dimension",
+  "description": "One row per stock with the latest Yahoo fundamentals snapshot; SCD2 versions every metric change.",
+  "source": {
+    "scope": "self"
+  },
+  "distinct_by": [],
+  "columns": [
+    {
+      "name": "symbol",
+      "expr": "symbol"
+    },
+    {
+      "name": "price",
+      "expr": "price"
+    },
+    {
+      "name": "trailing_pe",
+      "expr": "trailing_pe"
+    },
+    {
+      "name": "forward_pe",
+      "expr": "forward_pe"
+    },
+    {
+      "name": "trailing_eps",
+      "expr": "trailing_eps"
+    },
+    {
+      "name": "forward_eps",
+      "expr": "forward_eps"
+    },
+    {
+      "name": "dividend_yield",
+      "expr": "dividend_yield"
+    },
+    {
+      "name": "dividend_rate",
+      "expr": "dividend_rate"
+    },
+    {
+      "name": "beta",
+      "expr": "beta"
+    },
+    {
+      "name": "fifty_two_week_high",
+      "expr": "fifty_two_week_high"
+    },
+    {
+      "name": "fifty_two_week_low",
+      "expr": "fifty_two_week_low"
+    },
+    {
+      "name": "analyst_target_price",
+      "expr": "analyst_target_price"
+    },
+    {
+      "name": "gross_margin",
+      "expr": "gross_margin"
+    },
+    {
+      "name": "profit_margin",
+      "expr": "profit_margin"
+    },
+    {
+      "name": "operating_margin",
+      "expr": "operating_margin"
+    },
+    {
+      "name": "revenue_growth",
+      "expr": "revenue_growth"
+    },
+    {
+      "name": "earnings_growth",
+      "expr": "earnings_growth"
+    },
+    {
+      "name": "roe",
+      "expr": "roe"
+    },
+    {
+      "name": "debt_to_equity",
+      "expr": "debt_to_equity"
+    },
+    {
+      "name": "analyst_rating",
+      "expr": "analyst_rating"
+    },
+    {
+      "name": "_mdif_ingest_ts",
+      "expr": "_mdif_ingest_ts"
+    }
+  ],
+  "keys": [
+    "symbol"
+  ],
+  "write_mode": "scd2"
+}

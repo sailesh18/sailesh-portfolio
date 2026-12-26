@@ -1,0 +1,27 @@
+{
+  "table_name": "stock_fundamentals",
+  "enabled": true,
+  "source": {
+    "format": "notebook",
+    "notebook": {
+      "path": "/Users/saileshbattlenet@gmail.com/sailesh-portfolio/Projects/Data Engineering/MDIF/bronze/custom/yahoo_fundamentals",
+      "timeout": 900,
+      "parameters": {}
+    }
+  },
+  "landing": {
+    "enabled": true,
+    "write_mode": "append"
+  },
+  "raw_trusted": {
+    "enabled": true,
+    "standardize_columns": true,
+    "trim_strings": true,
+    "infer_schema": true,
+    "primary_keys": [
+      "symbol"
+    ],
+    "dedupe": true,
+    "write_mode": "scd2"
+  }
+}

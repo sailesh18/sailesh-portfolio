@@ -1,22 +1,40 @@
-"""Bronze raw-trusted step: landing CSV -> typed, snake_case Delta.
+"""Bronze raw-trusted step: landing CSV -> typed, snake_case UC table.
 
-Reads the landing CSV files back (all columns arrive as strings), then:
+The UC ZONE of the bronze layer. Reads the accumulated landing CSV
+files back (all columns arrive as strings), then:
     1. standardize_columns -> snake_case column names
     2. trim_strings        -> strip whitespace on string columns
-    3. column_casts        -> enforce the configured data types
-    4. dedupe (optional)   -> one row per primary_keys
-and writes Delta files to <raw_trusted_volume>/<source>/<table>/.
+    3. infer_schema (opt.) -> types inferred from the data (CSV
+                              inferSchema) instead of all-strings
+    4. column_casts        -> enforce / override types per column
+                              (explicit casts win over inference)
+    5. dedupe (optional)   -> one row per primary_keys, latest
+                              _mdif_ingest_ts wins (stamped at landing)
+and writes the managed Unity Catalog table
+<catalog>.<schema>.<source>_<table> (from _source.json raw_trusted.target)
+with write_mode (metadata-driven):
+    merge | append | overwrite | scd2 (default)
+      - merge:    MERGE upsert on primary_keys
+      - append:   add rows every load (raw retention)
+      - overwrite: full refresh, replace table contents
+      - scd2:     type-2 history; a new version (effective_from /
+                  effective_to / is_current) is created when any tracked
+                  column changes. Tracked columns default to every business
+                  column (all except keys, audit stamps and SCD2
+                  bookkeeping); override with scd2.tracked_columns
 """
 
+# %%
 from pyspark.sql import Window
 from pyspark.sql import functions as F
 
 from ..utils.col_standardization import standardize_columns
 from ..utils.logger import get_logger
-from ..utils.metadata_reader import landing_path, raw_trusted_path
-from ..utils.writer import delta_path_exists, merge_delta_path, write_delta_path
+from ..utils.metadata_reader import landing_path, raw_trusted_table
+from ..utils.writer import merge_scd2, merge_uc_table, write_uc_table
 
 log = get_logger("mdif.bronze.raw_trusted")
+# %%
 
 
 def _trim_strings(df):
@@ -24,6 +42,7 @@ def _trim_strings(df):
         if isinstance(f.dataType, str) or f.dataType.typeName() == "string":
             df = df.withColumn(f.name, F.trim(F.col(f.name)))
     return df
+# %%
 
 
 def run_raw_trusted(spark, src, tbl, ctx=None):
@@ -33,7 +52,11 @@ def run_raw_trusted(spark, src, tbl, ctx=None):
         return {"skipped": True, "rows_read": 0, "rows_written": 0, "rows_rejected": 0}
 
     source = landing_path(src, tbl)
-    df = spark.read.format("csv").option("header", True).load(source)
+    reader = spark.read.format("csv").option("header", True)
+    if cfg.get("infer_schema", False):
+        reader = reader.option("inferSchema", True)  # types from the data
+        log.info("infer_schema: column types inferred from landing data")
+    df = reader.load(source)
     rows_read = df.count()
 
     if cfg.get("standardize_columns", True):
@@ -49,7 +72,10 @@ def run_raw_trusted(spark, src, tbl, ctx=None):
         else:
             log.warning(f"column_casts: column '{column}' not found, skipped")
 
-    df = df.withColumn("_mdif_ingest_ts", F.current_timestamp())
+    if "_mdif_ingest_ts" in df.columns:  # stamped at landing: keep, type it
+        df = df.withColumn("_mdif_ingest_ts", F.col("_mdif_ingest_ts").cast("timestamp"))
+    else:  # legacy landing files without the stamp
+        df = df.withColumn("_mdif_ingest_ts", F.current_timestamp())
 
     keys = cfg.get("primary_keys") or []
     if cfg.get("dedupe", False) and keys:
@@ -59,15 +85,18 @@ def run_raw_trusted(spark, src, tbl, ctx=None):
               .filter("_mdif_rn = 1").drop("_mdif_rn"))
         log.info(f"dedupe on {keys}: {before} -> {df.count()} rows")
 
-    out = raw_trusted_path(src, tbl)
-    mode = cfg.get("write_mode", "merge")
+    out = raw_trusted_table(src, tbl)
+    mode = cfg.get("write_mode", "scd2")
     if mode == "merge":
-        if keys and delta_path_exists(spark, out):
-            rows_written = merge_delta_path(spark, out, df, keys)
-        else:
-            rows_written = write_delta_path(spark, out, df, mode="append")
+        rows_written = merge_uc_table(spark, out, df, keys)
+    elif mode == "scd2":
+        if not keys:
+            raise ValueError("raw_trusted write_mode 'scd2' requires primary_keys")
+        scd = cfg.get("scd2") or {}
+        rows_written = merge_scd2(spark, out, df, keys,
+                                  tracked_columns=scd.get("tracked_columns"))
     else:
-        rows_written = write_delta_path(spark, out, df, mode=mode)
+        rows_written = write_uc_table(spark, out, df, mode=mode)
 
     log.info(f"raw_trusted {out}: {rows_read} rows in, {rows_written} written "
              f"(mode={mode})")

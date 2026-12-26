@@ -1,0 +1,48 @@
+{
+  "model_name": "fact_market_candles",
+  "type": "fact",
+  "description": "One row per market series (NIFTY, SENSEX, Bank Nifty, USD/INR, crude, gold, India VIX) per trading day.",
+  "source": {
+    "scope": "self"
+  },
+  "distinct_by": [],
+  "columns": [
+    {
+      "name": "symbol",
+      "expr": "symbol"
+    },
+    {
+      "name": "trade_date",
+      "expr": "trade_date"
+    },
+    {
+      "name": "open",
+      "expr": "open"
+    },
+    {
+      "name": "high",
+      "expr": "high"
+    },
+    {
+      "name": "low",
+      "expr": "low"
+    },
+    {
+      "name": "close",
+      "expr": "close"
+    },
+    {
+      "name": "volume",
+      "expr": "volume"
+    },
+    {
+      "name": "_mdif_ingest_ts",
+      "expr": "_mdif_ingest_ts"
+    }
+  ],
+  "keys": [
+    "symbol",
+    "trade_date"
+  ],
+  "write_mode": "scd2"
+}
