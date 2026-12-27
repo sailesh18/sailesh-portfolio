@@ -91,10 +91,12 @@ header[data-testid="stHeader"] > *{ visibility:hidden; }
 @keyframes mktIn{ from{opacity:0; transform:translateY(12px) scale(.995)} to{opacity:1; transform:none} }
 
 /* ---------------------------------------------------------- sidebar geometry */
-[data-testid="stSidebar"]{ background:#fbfcfe; border-right:1px solid var(--line); padding-top:0 !important; }
+[data-testid="stSidebar"]{ background:#fbfcfe; border-right:1px solid var(--line); padding-top:0 !important; position:relative; }
 [data-testid="stSidebar"][data-collapsed="false"]{ width:296px !important; min-width:296px !important; max-width:296px !important; }
-[data-testid="stSidebarHeader"]{ padding:6px 10px 2px 12px !important; min-height:0 !important; align-items:center; margin-bottom:0; }
-[data-testid="stSidebarContent"]{ padding:0 !important; }
+/* collapse chevron floats top-right OUT of flow - no empty strip above the first item */
+[data-testid="stSidebarHeader"]{ position:absolute; top:5px; right:6px; z-index:6;
+  padding:0 !important; min-height:0 !important; height:30px; margin-bottom:0; }
+[data-testid="stSidebarContent"]{ padding:4px 4px 0 !important; }
 [data-testid="stSidebarUserContent"]{ padding:0 14px 0 !important; }
 [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"]{ min-height:calc(100vh - 92px); gap:.15rem; }
 .sb-label{ font-size:12px; font-weight:700; color:var(--muted); padding:2px 10px 8px; letter-spacing:.06em; text-transform:uppercase; }
@@ -102,7 +104,7 @@ header[data-testid="stHeader"] > *{ visibility:hidden; }
 
 /* collapse chevron inside the sidebar header (stSidebarCollapseButton in Streamlit 1.68+) */
 [data-testid="stSidebarHeader"] button{
-  position:relative; width:34px !important; height:34px !important; min-height:34px !important; padding:0 !important;
+  position:relative; width:30px !important; height:30px !important; min-height:30px !important; padding:0 !important;
   opacity:1 !important; visibility:visible !important;
   border-radius:10px !important; background:#eef2f9 !important; border:1px solid var(--line) !important;
   box-shadow:none !important;
@@ -147,7 +149,7 @@ body:has([data-testid="stSidebar"][data-collapsed="true"]) .block-container{ mar
 [data-testid="stSidebar"] [data-testid="stExpander"]{ border:0 !important; background:transparent !important; box-shadow:none !important; margin:0 0 2px; border-radius:12px; }
 [data-testid="stSidebar"] [data-testid="stExpander"] details{ border:0 !important; background:transparent !important; }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary{
-  display:flex; align-items:center; gap:10px; padding:9px 8px 9px 9px !important; border-radius:11px; font-weight:650; color:var(--text);
+  display:flex !important; align-items:center !important; gap:8px; padding:9px 8px 9px 9px !important; border-radius:11px; font-weight:650; color:var(--text);
   transition:background .2s, transform .25s var(--spring); }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary:hover{ background:#eef2f9; transform:translateX(2px); }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-of-type{ display:contents; }  /* first-of-type, NOT first-child: the JS-injected icon <svg> precedes this span */
@@ -155,7 +157,8 @@ body:has([data-testid="stSidebar"][data-collapsed="true"]) .block-container{ mar
 [data-testid="stSidebar"] [data-testid="stExpander"] summary > span:first-of-type > div{ order:1; flex:1 1 0; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary p{ font-weight:650; font-size:.94rem; margin:0; }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary > svg{
-  flex:none; width:30px; height:30px; padding:7px; box-sizing:border-box; border-radius:9px;
+  flex:none; align-self:center; order:-1; vertical-align:middle;
+  width:30px; height:30px; padding:7px; box-sizing:border-box; border-radius:9px;
   background-color:#e8eef8; color:var(--muted);
   transition:background-color .3s, transform .4s var(--spring); }
 [data-testid="stSidebar"] [data-testid="stExpander"] summary::after{
@@ -194,14 +197,25 @@ body:has([data-testid="stSidebar"][data-collapsed="true"]) .block-container{ mar
 [data-testid="stSlider"] [role="slider"]:hover, [data-testid="stSlider"] [role="slider"]:active{ transform:scale(1.3); }
 @keyframes mktThumb{ 0%{box-shadow:0 0 0 0 rgba(15,87,194,.35)} 70%,100%{box-shadow:0 0 0 11px rgba(15,87,194,0)} }
 
-/* inputs / selects / checkboxes */
-[data-testid="stTextInput"] input, [data-testid="stTextArea"] textarea, [data-baseweb="select"] > div{
-  background:#fff !important; border:1px solid var(--line2) !important; border-radius:12px !important;
-  transition:border-color .25s, box-shadow .3s, transform .25s var(--spring); }
-[data-testid="stTextInput"] input:focus, [data-testid="stTextArea"] textarea:focus{
-  border-color:var(--ink) !important; box-shadow:0 0 0 4px rgba(15,87,194,.13) !important; transform:translateY(-1px); }
+/* inputs / selects / number boxes: one consistent white card - kills the grey->white flash on hover */
+[data-testid="stTextInput"] [data-baseweb="input"], [data-testid="stNumberInput"] [data-baseweb="input"],
+[data-testid="stTextArea"] [data-baseweb="textarea"], [data-baseweb="select"] > div{
+  background:#fff !important; border:1px solid var(--line2) !important; border-radius:12px !important; overflow:hidden;
+  transition:border-color .25s, box-shadow .3s; }
+[data-testid="stTextInput"] input, [data-testid="stNumberInput"] input, [data-testid="stTextArea"] textarea,
+[data-baseweb="base-input"], [data-baseweb="input"] > div{
+  background:transparent !important; box-shadow:none !important; }
+[data-testid="stTextInput"] input:focus, [data-testid="stNumberInput"] input:focus,
+[data-testid="stTextArea"] textarea:focus{ border:0 !important; box-shadow:none !important; outline:none !important; }
+[data-testid="stTextInput"] [data-baseweb="input"]:focus-within,
+[data-testid="stNumberInput"] [data-baseweb="input"]:focus-within,
+[data-testid="stTextArea"] [data-baseweb="textarea"]:focus-within,
+[data-baseweb="select"] > div:focus-within{
+  border-color:var(--ink) !important; box-shadow:0 0 0 4px rgba(15,87,194,.13) !important; }
+[data-testid="stTextInput"] [data-baseweb="input"]:hover, [data-testid="stNumberInput"] [data-baseweb="input"]:hover,
+[data-testid="stTextArea"] [data-baseweb="textarea"]:hover, [data-baseweb="base-input"]:hover,
+[data-baseweb="select"] > div:hover{ background:#fff !important; border-color:var(--ink) !important; }
 [data-testid="stTextInput"] input{ font-size:1.02rem; padding:.85rem 1rem; }
-[data-baseweb="select"] > div:hover{ border-color:var(--ink) !important; }
 [data-testid="stCheckbox"] label{ padding:.2rem .3rem; border-radius:9px; transition:background .2s; }
 [data-testid="stCheckbox"] label:hover{ background:#eef2f9; }
 
@@ -215,8 +229,40 @@ body:has([data-testid="stSidebar"][data-collapsed="true"]) .block-container{ mar
 .stButton > button p{ white-space:normal !important; overflow:visible !important; text-overflow:clip !important; line-height:1.3; }
 .stButton > button{ height:auto; min-height:2.4rem; }
 
+/* primary buttons: solid brand gradient with WHITE text (Streamlit's dark-navy fill + our
+   dark text forced by the generic rule above was navy-on-navy and illegible) */
+.stButton > button[kind="primary"], .stButton > button[data-testid="stBaseButton-primary"]{
+  background:linear-gradient(135deg, #1e63cf, var(--ink2)); border:1px solid var(--ink2); color:#fff !important;
+  box-shadow:0 8px 18px -10px rgba(15,87,194,.65); }
+.stButton > button[kind="primary"] p{ color:#fff !important; }
+.stButton > button[kind="primary"]:hover{
+  background:linear-gradient(135deg, var(--ink2), #09356f); border-color:#09356f; color:#fff !important;
+  transform:translateY(-3px); box-shadow:0 14px 26px -12px rgba(15,87,194,.6); }
+.stButton > button[kind="primary"]:active{ transform:scale(.95); }
+
 [data-testid="stAlert"]{ border-radius:14px; animation:mktIn .5s var(--ease) both; }
 [data-testid="stCaptionContainer"]{ color:var(--muted); }
+
+/* ---------------------------------------------------------- top tab switcher */
+/* Streamlit >=1.69 renders tabs with react-aria: [role=tablist]/[role=tab] and
+   .react-aria-* classes - there are NO data-baseweb tab attributes anymore. */
+[data-testid="stTabs"] [role="tablist"]{ gap:6px; width:fit-content; background:#fff; padding:5px;
+  border:1px solid var(--line); border-radius:999px; box-shadow:var(--sh); }
+[data-testid="stTabs"] [role="tab"]{ border-radius:999px !important; padding:7px 20px !important; margin:0;
+  background:transparent; border:0 !important; font-family:var(--ui);
+  transition:transform .3s var(--spring), background .25s, box-shadow .25s; }
+[data-testid="stTabs"] [role="tab"] *{ font-size:.92rem; font-weight:700; color:var(--muted) !important; margin:0; }
+[data-testid="stTabs"] [role="tab"]:hover{ transform:translateY(-2px); }
+[data-testid="stTabs"] [role="tab"]:hover *{ color:var(--ink) !important; }
+[data-testid="stTabs"] [role="tab"][aria-selected="true"]{ background:linear-gradient(135deg,#1e63cf,var(--ink2));
+  box-shadow:0 8px 18px -10px rgba(15,87,194,.65); }
+[data-testid="stTabs"] [role="tab"][aria-selected="true"] *{ color:#fff !important; }
+[data-testid="stTabs"] .react-aria-SelectionIndicator{ display:none !important; }
+/* the custom iframe tab bar (ui/tabsbar.py) takes over once its JS is alive (it only
+   sets body.mkt-tabs-ready AFTER it has found the native [role=tab] buttons);
+   if that iframe ever fails, the native tabs above remain the visible fallback */
+body.mkt-tabs-ready [data-testid="stTabs"] [role="tablist"]{ display:none !important; }
+body.mkt-tabs-ready [data-testid="stTabs"]{ gap:0 !important; }
 
 /* ---------------------------------------------------------- chat canvas */
 [data-testid="stChatMessage"]{ background:#fff; border:1px solid var(--line); border-radius:16px; padding:10px 16px; box-shadow:var(--sh); animation:mktIn .5s var(--ease) both; }
@@ -492,6 +538,7 @@ def inject_parent_fx() -> None:
     ])
     inject = json.dumps([
         {"sel": ".st-key-grp_analyst summary", "svg": _rail_icon("bot", 16)},
+        {"sel": ".st-key-grp_portfolio summary", "svg": _rail_icon("wallet", 16)},
         {"sel": ".st-key-grp_data summary", "svg": _rail_icon("sliders", 16)},
         {"sel": ".st-key-grp_prompts summary", "svg": _rail_icon("zap", 16)},
         {"sel": ".st-key-sb_refresh button", "svg": _rail_icon("refresh", 15)},

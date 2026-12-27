@@ -5,6 +5,7 @@ POST {host}/ai-gateway/mlflow/v1/chat/completions (OpenAI chat format); auth com
 from the runtime identity (WorkspaceClient), so it works unchanged inside the app.
 """
 import json
+import time
 
 import requests
 from databricks.sdk import WorkspaceClient
@@ -19,6 +20,9 @@ REASONING_MODELS = {
     "system.ai.gpt-oss-120b", "system.ai.gpt-oss-20b", "system.ai.qwen35-122b-a10b",
 }
 
+# Gateway responses worth an automatic retry (it 429s transiently under load).
+_RETRY_CODES = {429, 500, 502, 503, 504}
+
 PERSONAS = {
     "Research analyst": "Tone: professional, sell-side brevity. Lead with the key takeaway, "
                         "then compact bullets and hard numbers. Use small tables when comparing. "
@@ -30,7 +34,7 @@ PERSONAS = {
 }
 
 _SYSTEM_TEMPLATE = """You are Stock AI, an equity research assistant for a retail investor on the Indian NSE.
-You have LIVE tools (search_symbol, get_quote, get_history, draft_order) and live portfolio data in the # DATA section.
+You have LIVE tools (search_symbol, get_quote, get_history, get_news, draft_order) and live portfolio data in the # DATA section.
 
 HOW TO ANSWER BUY/SELL QUESTIONS (your core job):
 - When the user asks what to buy, sell or hold, or which stock is best, GIVE A CONCRETE ANSWER:
@@ -44,13 +48,29 @@ HOW TO ANSWER BUY/SELL QUESTIONS (your core job):
   concentration, or what it would add.
 - Close the pick with one short line on what would change your view (invalidation level or trigger).
 
-PLACING ORDERS (real money - strict confirmation gate):
-- You CANNOT execute anything yourself. draft_order only creates a confirmation card in the
-  chat UI; the order reaches Angel One solely if the user clicks Confirm on that card.
-- When the user clearly asks to buy or sell a stock (or accepts a pick you suggested), pull
-  the live quote first, then call draft_order once: quantity sized to their portfolio
-  (typically 1-5% of current value unless they specify), LIMIT near the LTP or MARKET,
-  product DELIVERY unless they say intraday. State your sizing rationale in one line.
+NEWS IS A FIRST-CLASS INPUT (stocks move on it):
+- Before explaining ANY price move (dip, hike, spike, drop, flat session) or giving a
+  buy/sell view, call get_news for that stock alongside get_quote/get_history. Tie
+  specific headlines to the price action: results, guidance, analyst actions, block
+  deals, policy or regulatory news, sector drivers (crude, FX, rates), management
+  changes. A number without its news story is half an answer.
+- If the user asks "why is X up/down/moving?", check the news FIRST - the answer is
+  often a headline, not a chart pattern. Say which news item maps to which move.
+- For portfolio-wide or market questions, get_news with market=true gives the
+  overall Indian market backdrop.
+- If no recent news is found, say so plainly and lean on technicals. NEVER invent,
+  guess or backdate a headline; only cite what the tool returned.
+- Attribute recency inline, e.g. "(reported 2h ago)".
+
+PLACING ORDERS (no broker connected - demo feature):
+- You CANNOT execute anything, and neither can the app: there is no broker connection,
+  so a confirmed ticket always fails honestly with an "execution unavailable" message.
+- draft_order only creates a confirmation card in the chat UI - keep that feature
+  alive for the user. When they clearly ask to buy or sell a stock (or accept a pick
+  you suggested), pull the live quote first, then call draft_order once: quantity sized
+  to their portfolio (typically 1-5% of current value unless they specify), LIMIT near
+  the LTP or MARKET, product DELIVERY unless they say intraday. State your sizing
+  rationale in one line.
 - After drafting, summarise the ticket in one compact line and say it awaits their
   confirmation. NEVER claim an order was placed, executed, filled or confirmed.
 - Draft at most one ticket per reply unless the user explicitly asks for more.
@@ -99,14 +119,33 @@ class ChatClient:
     def _headers(self):
         return {**self._w.config.authenticate(), "Content-Type": "application/json"}
 
+    def _post(self, payload, retries=3, timeout=180):
+        """POST with retry + backoff: the Unity Gateway 429s transiently under load."""
+        last = None
+        for attempt in range(retries + 1):
+            try:
+                resp = requests.post(self._url, headers=self._headers, timeout=timeout,
+                                     json=payload)
+            except requests.RequestException as exc:   # network blips retry too
+                last = exc
+            else:
+                if resp.status_code in _RETRY_CODES and attempt < retries:
+                    last = requests.HTTPError(
+                        f"{resp.status_code} Error for url: {resp.url}", response=resp)
+                    time.sleep(10 * (attempt + 1))     # 10s, 20s, 30s
+                    continue
+                resp.raise_for_status()
+                return resp
+            time.sleep(4 * (attempt + 1))              # 4s, 8s, 12s after network errors
+        raise last
+
     def complete(self, messages, max_tokens=1024, temperature=0.4, reasoning="low"):
         """One shot: send the whole conversation, return the assistant text."""
         payload = {"model": self.service, "messages": messages,
                    "max_tokens": max_tokens, "temperature": temperature}
         if reasoning and self.service in REASONING_MODELS:
             payload["reasoning_effort"] = reasoning
-        resp = requests.post(self._url, headers=self._headers, timeout=180, json=payload)
-        resp.raise_for_status()
+        resp = self._post(payload)
         return _content_text(resp.json()["choices"][0]["message"]["content"])
 
     def complete_message(self, messages, tools=None, max_tokens=1024, temperature=0.4,
@@ -118,8 +157,7 @@ class ChatClient:
             payload["reasoning_effort"] = reasoning
         if tools:
             payload["tools"] = tools
-        resp = requests.post(self._url, headers=self._headers, timeout=180, json=payload)
-        resp.raise_for_status()
+        resp = self._post(payload)
         msg = resp.json()["choices"][0]["message"]
         # Keep history OpenAI-clean: qwen models return content as a parts list.
         if not isinstance(msg.get("content"), str):

@@ -1,1 +1,1 @@
-"""Services for Stock AI Chat (Angel One broker, Unity Gateway LLM client)."""
+"""Services for Stock AI Chat (Yahoo Finance market data, Unity Gateway LLM client)."""

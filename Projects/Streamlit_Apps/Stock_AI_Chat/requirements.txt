@@ -2,9 +2,4 @@ streamlit>=1.37
 pandas
 requests
 databricks-sdk
-smartapi-python
-pyotp
-logzero
-websocket-client
-pycryptodome
 python-dateutil

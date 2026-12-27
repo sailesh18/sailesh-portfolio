@@ -1,9 +1,9 @@
 """Tool-calling agent loop for Stock AI Chat.
 
 Bridges the Unity Gateway chat models (native OpenAI-style function calling, verified
-on gpt-oss-120b and qwen35-122b-a10b) to the Angel One market-data helpers. Pure
-logic only: the broker is reached through an injected executor callable, and UI
-feedback goes through on_tool_start / on_tool_done callbacks.
+on gpt-oss-120b and qwen35-122b-a10b) to the Yahoo Finance market-data helpers
+(services/yahoo.py). Pure logic only: market data is reached through an injected
+executor callable, and UI feedback goes through on_tool_start / on_tool_done callbacks.
 """
 import json
 import re
@@ -26,7 +26,7 @@ TOOLS = [
                         "previous close, plus your holding position in it if any."),
         "parameters": {"type": "object",
                        "properties": {"symbol": {"type": "string",
-                                                 "description": "Trading symbol such as 'TCS', 'TCS-EQ' or 'RELIANCE'"}},
+                                                 "description": "Trading symbol such as 'TCS', 'ONGC' or 'RELIANCE'"}},
                        "required": ["symbol"]}}},
     {"type": "function", "function": {
         "name": "get_history",
@@ -38,10 +38,25 @@ TOOLS = [
                                                  "description": "Look-back window in months (3-12); default 6"}},
                        "required": ["symbol"]}}},
     {"type": "function", "function": {
+        "name": "get_news",
+        "description": ("Recent news headlines for any NSE stock, or for the overall Indian "
+                        "market (market=true). ALWAYS call this before explaining a price "
+                        "move (dip, hike, spike, drop) or giving a buy/sell view - news like "
+                        "results, analyst actions, policy changes, block deals or crude/FX "
+                        "moves often explains what the price data shows. Call it with the "
+                        "same symbol you quoted."),
+        "parameters": {"type": "object",
+                       "properties": {"symbol": {"type": "string",
+                                                 "description": "Trading symbol, e.g. 'ONGC' (omit when market=true)"},
+                                      "market": {"type": "boolean",
+                                                 "description": "True for overall Indian market news instead of one stock"},
+                                      "days": {"type": "integer",
+                                               "description": "How far back to look (1-7 days); default 4"}}}}},
+    {"type": "function", "function": {
         "name": "draft_order",
         "description": ("Draft a BUY/SELL order ticket for the user to review. This NEVER places "
-                        "the order - it only shows a confirmation card in the chat; execution "
-                        "happens solely if the user clicks Confirm on that card. Use it whenever "
+                        "the order - it only shows a confirmation card in the chat, and no broker "
+                        "is connected, so even a confirmed ticket cannot execute. Use it whenever "
                         "the user asks you to buy or sell a stock, or accepts a pick you "
                         "suggested: pull the live quote first, then draft with a sensible "
                         "quantity (typically 1-5% of portfolio value unless the user specifies) "
@@ -50,7 +65,7 @@ TOOLS = [
                        "properties": {
                            "side": {"type": "string", "enum": ["BUY", "SELL"]},
                            "symbol": {"type": "string",
-                                      "description": "Trading symbol, e.g. 'ONGC-EQ'"},
+                                      "description": "Trading symbol, e.g. 'ONGC'"},
                            "quantity": {"type": "integer",
                                         "description": "Number of shares to trade"},
                            "order_type": {"type": "string", "enum": ["MARKET", "LIMIT"],
@@ -69,6 +84,10 @@ def tool_label(name, args):
         return f"Searching NSE for '{args.get('query', '?')}'"
     if name == "get_quote":
         return f"Fetching live quote for {args.get('symbol', '?')}"
+    if name == "get_news":
+        if args.get("market"):
+            return "Pulling Indian market news"
+        return f"Pulling recent news for {args.get('symbol', '?')}"
     if name == "get_history":
         return f"Pulling {args.get('months', 6)}-month history for {args.get('symbol', '?')}"
     if name == "draft_order":
@@ -98,7 +117,8 @@ def clean_text(text):
 
 
 def run_agent(client, messages, executor, on_tool_start=None, on_tool_done=None,
-              max_tokens=1500, temperature=0.35, reasoning="low", max_rounds=MAX_TOOL_ROUNDS):
+              max_tokens=1500, temperature=0.35, reasoning="low", max_rounds=MAX_TOOL_ROUNDS,
+              tools=None):
     """Drive tool-calling rounds until the model produces a final answer.
 
     Returns (text, messages). `text` is the assistant's final answer, or None when the
@@ -106,8 +126,9 @@ def run_agent(client, messages, executor, on_tool_start=None, on_tool_done=None,
     from the returned messages WITHOUT tools.
     """
     msgs = list(messages)
+    toolset = TOOLS if tools is None else tools
     for _ in range(max_rounds):
-        msg = client.complete_message(msgs, tools=TOOLS, max_tokens=max_tokens,
+        msg = client.complete_message(msgs, tools=toolset, max_tokens=max_tokens,
                                       temperature=temperature, reasoning=reasoning)
         msgs.append(msg)
         calls = msg.get("tool_calls") or []

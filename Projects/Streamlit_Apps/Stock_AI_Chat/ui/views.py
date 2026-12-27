@@ -74,15 +74,15 @@ def topbar(model_label="GPT-OSS 120B", connected=True, market_open=False, source
     mkt_dot = "pos" if source in ("ws", "poll") or market_open else "mut"
     mkt_txt = {"ws": "Streaming", "poll": "Polling"}.get(source) or (
         "Open" if market_open else "Closed")
-    conn = ('<div class="chip"><span class="dot pos"></span>Angel One · connected</div>' if connected
-            else '<div class="chip"><span class="dot neg"></span>Angel One · offline</div>')
+    conn = ('<div class="chip"><span class="dot pos"></span>Yahoo Finance · connected</div>' if connected
+            else '<div class="chip"><span class="dot neg"></span>Yahoo Finance · offline</div>')
     html = f"""
 <div class="topbar surf">
   <div class="tb-left">
     <div class="tb-logo"></div>
     <div>
       <div class="tb-title">Stock AI</div>
-      <div class="tb-sub">your Angel One <b>portfolio analyst</b></div>
+      <div class="tb-sub">your live <b>portfolio analyst</b></div>
     </div>
   </div>
   <div class="tb-right">
@@ -160,28 +160,22 @@ def _hold_chip(r):
 
 def src_label(source):
     """(badge text, badge class) describing the live-feed source."""
-    if source == "ws":
-        return "Live · WebSocket stream", "on"
     if source == "poll":
-        return "Live · REST polling", "on"
-    return "Feed idle · market closed", "idle"
+        return "Live · Yahoo polling", "on"
+    return "Feed idle · no recent tick", "idle"
 
 
-def portfolio_snapshot(records, totals, source="off", funds=None):
-    _lb, _lb_cls = src_label(source)
+def portfolio_snapshot(records, totals, source="off"):
+    if records:
+        _lb, _lb_cls = src_label(source)
+    else:
+        _lb, _lb_cls = "No holdings tracked yet", "idle"
     pnl = float(totals.get("pnl") or 0.0)
     pnl_pct = float(totals.get("pnl_pct") or 0.0)
     day = float(totals.get("day_pnl") or 0.0)
     pnl_cls = "pos" if pnl >= 0 else "neg"
     day_cls = "pos" if day >= 0 else "neg"
-    purse = None if funds is None else max(0.0, float(funds.get("available_cash") or 0.0))
-    chips = "".join(_hold_chip(r) for r in records) or '<div class="hchip"><small>no holdings yet</small></div>'
-    purse_stat = (f"""
-    <div class="stat"><div class="stat-ico i-coins"></div><div>
-      <div class="stat-label">Purse · available cash</div>
-      <div class="stat-value">{_count(purse, 0, RUPEE)}</div>
-      <div class="stat-sub mut">funds ready to trade</div></div></div>""" if purse is not None
-        else "")
+    chips = "".join(_hold_chip(r) for r in records) or '<div class="hchip"><small>no holdings yet — add stocks from the sidebar</small></div>'
     html = f"""
 <div class="snap surf">
   <div class="live-badge {_lb_cls}" data-p="src">● {_lb}</div>
@@ -200,12 +194,11 @@ def portfolio_snapshot(records, totals, source="off", funds=None):
       <div class="stat-label">Today</div>
       <div class="stat-value {day_cls}" data-p="dayv">{_count(abs(day), 0, RUPEE if day >= 0 else "-" + RUPEE, p="day")}</div>
       <div class="stat-sub {day_cls}" data-p="days">vs previous close</div></div></div>
-    {purse_stat}
   </div>
   <div class="chips">{chips}</div>
 </div>"""
     rows = math.ceil(max(1, len(records)) / 4)
-    height = 210 + rows * 58 + (58 if purse is not None else 0)
+    height = 210 + rows * 58
     return html, _SNAP_CSS, height
 
 
@@ -277,13 +270,13 @@ def order_ticket(t):
     <div class="tkt-side {scls}">{side}</div>
   </div>
   <div class="tkt-sym">{esc(t.get("symbol"))}<span class="tkt-ex">NSE</span></div>
-  <div class="tkt-sub">Drafted from live data · nothing executes until you press Confirm</div>
+  <div class="tkt-sub">Drafted from live data · no broker is connected, nothing can execute</div>
   <div class="tkt-grid">
     <div class="tkt-cell"><div class="tkt-k">Quantity</div><div class="tkt-v">{qty:,} shares</div></div>
     <div class="tkt-cell"><div class="tkt-k">Order type</div><div class="tkt-v">{type_txt}</div></div>
     <div class="tkt-cell"><div class="tkt-k">Product</div><div class="tkt-v">{prod_txt}</div></div>
     <div class="tkt-cell"><div class="tkt-k">Est. value</div><div class="tkt-v {scls}">{RUPEE}{_inr(est, 0)}</div></div>
   </div>
-  <div class="tkt-wait">Pending your review · real money</div>
+  <div class="tkt-wait">Pending your review · execution unavailable</div>
 </div>"""
     return html, _TICKET_CSS, 205
