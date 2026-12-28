@@ -8,6 +8,10 @@ metadata files and creates (or idempotently updates) a Lakeflow Job
     discover_tables -> publishes the source's report list as a task value
     build_reports   -> For Each task running one table_runner iteration per
                        report, in parallel (concurrency from _source.json)
+    self_heal       -> final agent task (runs whatever the outcome): repairs
+                       transient startup / library / compute failures, and
+                       prints a terminal notification when the failure needs
+                       a metadata change instead.
 
 The generated job accepts an optional 'mdif_table' parameter: when set,
 only that report is processed; when empty, all reports run.
@@ -20,6 +24,7 @@ Usage (as a job spark_python_task):
 # COMMAND ----------
 import argparse
 import json
+import os
 import sys
 
 DEFAULT_LAYER_ROOT = (
@@ -65,12 +70,34 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
             },
         },
     }
+    heal = {
+        "task_key": "self_heal",
+        "depends_on": [
+            {"task_key": ingest["task_key"]},
+        ],
+        "run_if": "ALL_DONE",
+        "environment_key": "default",
+        "spark_python_task": {
+            "python_file": f"{os.path.dirname(layer_root)}/self_heal/self_heal.py",
+            "parameters": [
+                "--job-id", "{{job.id}}",
+                "--run-id", "{{job.run_id}}",
+                "--layer", "gold",
+                "--source", "{{job.parameters.mdif_source}}",
+                "--layer-root", layer_root,
+                "--audit-table",
+                (src.get("audit") or {}).get(
+                    "table", "workspace.mdif_audit.mdif_ingestion_audit"),
+            ],
+        },
+    }
     settings = {
         "name": f"mdif_gold_{source}",
         "description": (
             f"MDIF gold job for source '{source}' ({len(tables)} reports): "
             f"materialize metadata-defined SQL reporting tables. Regenerate "
-            f"after metadata changes."
+            f"after metadata changes. Ends with a self_heal agent task: "
+            f"auto-repairs transient failures, notifies on metadata issues."
         ),
         "max_concurrent_runs": 1,
         "parameters": [
@@ -78,7 +105,7 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
             {"name": "mdif_table", "default": ""},
             {"name": "run_as_date", "default": ""},
         ],
-        "tasks": [discover, ingest],
+        "tasks": [discover, ingest, heal],
         "environments": [{"environment_key": "default", "spec": {"client": "2"}}],
     }
     schedule = src.get("schedule")
