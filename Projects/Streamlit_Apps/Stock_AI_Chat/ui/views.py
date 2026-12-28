@@ -70,12 +70,13 @@ _TOPBAR_CSS = """
 """.replace("__LOGO__", mask_url("chart-line")).replace("__BOT__", mask_url("bot"))
 
 
-def topbar(model_label="GPT-OSS 120B", connected=True, market_open=False, source="off"):
+def topbar(model_label="GPT-OSS 120B", connected=True, market_open=False, source="off",
+           broker="Angel One"):
     mkt_dot = "pos" if source in ("ws", "poll") or market_open else "mut"
     mkt_txt = {"ws": "Streaming", "poll": "Polling"}.get(source) or (
         "Open" if market_open else "Closed")
-    conn = ('<div class="chip"><span class="dot pos"></span>Yahoo Finance · connected</div>' if connected
-            else '<div class="chip"><span class="dot neg"></span>Yahoo Finance · offline</div>')
+    conn = (f'<div class="chip"><span class="dot pos"></span>{esc(broker)} · connected</div>' if connected
+            else f'<div class="chip"><span class="dot neg"></span>{esc(broker)} · offline</div>')
     html = f"""
 <div class="topbar surf">
   <div class="tb-left">

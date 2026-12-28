@@ -599,7 +599,8 @@ tab_chat, tab_stocks = st.tabs(["AI Chat", "Stocks"])
 
 with tab_chat:
     html, css = views.topbar(model_label=model_label, connected=data_ok, market_open=mkt,
-                             source=_snap.get("source", "off"))
+                             source=_snap.get("source", "off"),
+                             broker=("Angel One" if port_src == "angel" else "Yahoo Finance"))
     render(html, height=92, css=css, script=_MARK_TOP)
 
     if data_ok:
