@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Bronze raw-trusted step: landing CSV -> typed, snake_case UC table.
 
 The UC ZONE of the bronze layer. Reads the accumulated landing CSV
@@ -24,7 +25,7 @@ with write_mode (metadata-driven):
                   bookkeeping); override with scd2.tracked_columns
 """
 
-# %%
+# COMMAND ----------
 from pyspark.sql import Window
 from pyspark.sql import functions as F
 
@@ -34,7 +35,7 @@ from ..utils.metadata_reader import landing_path, raw_trusted_table
 from ..utils.writer import merge_scd2, merge_uc_table, write_uc_table
 
 log = get_logger("mdif.bronze.raw_trusted")
-# %%
+# COMMAND ----------
 
 
 def _trim_strings(df):
@@ -42,7 +43,7 @@ def _trim_strings(df):
         if isinstance(f.dataType, str) or f.dataType.typeName() == "string":
             df = df.withColumn(f.name, F.trim(F.col(f.name)))
     return df
-# %%
+# COMMAND ----------
 
 
 def run_raw_trusted(spark, src, tbl, ctx=None):

@@ -1,3 +1,4 @@
+# Databricks notebook source
 """MDIF Silver workflow generator.
 
 Given the name of a source folder under silver/metadata/, validates all its
@@ -19,7 +20,7 @@ Usage (as a job spark_python_task):
         [--concurrency N] [--dry-run] [--layer-root .../MDIF/silver]
 """
 
-# %%
+# COMMAND ----------
 import argparse
 import json
 import sys
@@ -28,7 +29,7 @@ DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/silver"
 )
-# %%
+# COMMAND ----------
 
 
 def build_job_settings(layer_root, source, src, tables, concurrency):
@@ -105,7 +106,7 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
             "pause_status": "UNPAUSED",
         }
     return settings
-# %%
+# COMMAND ----------
 
 
 def upsert_job(w, settings):
@@ -123,7 +124,7 @@ def upsert_job(w, settings):
         return job_id, "updated"
     created = w.api_client.do("POST", "/api/2.1/jobs/create", body=settings)
     return created["job_id"], "created"
-# %%
+# COMMAND ----------
 
 
 def main() -> int:

@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Load and validate MDIF Silver layer metadata.
 
 Layout:
@@ -7,7 +8,7 @@ Layout:
                                                      (dimensions / facts)
 """
 
-# %%
+# COMMAND ----------
 import json
 from pathlib import Path
 
@@ -25,12 +26,12 @@ DEFAULT_BRONZE = {"catalog": "workspace", "schema": "mdif_bronze"}
 DEFAULT_CLEANED_VOLUME = "/Volumes/workspace/mdif_silver/cleaned"
 DEFAULT_AUDIT_TABLE = "workspace.mdif_audit.mdif_ingestion_audit"
 DEFAULT_TARGETS = {"catalog": "workspace", "schema": "mdif_silver"}
-# %%
+# COMMAND ----------
 
 
 class MetadataError(Exception):
     """Raised when a metadata file is missing, invalid or inconsistent."""
-# %%
+# COMMAND ----------
 
 
 def _read_json(path: Path) -> dict:
@@ -40,12 +41,12 @@ def _read_json(path: Path) -> dict:
         return json.loads(path.read_text())
     except json.JSONDecodeError as exc:
         raise MetadataError(f"Invalid JSON in {path}: {exc}") from exc
-# %%
+# COMMAND ----------
 
 
 def metadata_root(layer_root) -> Path:
     return Path(layer_root) / "metadata"
-# %%
+# COMMAND ----------
 
 
 def source_folder(layer_root, source) -> Path:
@@ -53,7 +54,7 @@ def source_folder(layer_root, source) -> Path:
     if not folder.is_dir():
         raise MetadataError(f"Source metadata folder not found: {folder}")
     return folder
-# %%
+# COMMAND ----------
 
 
 def list_tables(layer_root, source) -> list:
@@ -63,7 +64,7 @@ def list_tables(layer_root, source) -> list:
     if not tables:
         raise MetadataError(f"No table metadata files in {folder} (expected <table>.json)")
     return tables
-# %%
+# COMMAND ----------
 
 
 def load_source(layer_root, source) -> dict:
@@ -89,7 +90,7 @@ def load_source(layer_root, source) -> dict:
     data["audit"].setdefault("table", DEFAULT_AUDIT_TABLE)
     data.setdefault("max_concurrency", 4)
     return data
-# %%
+# COMMAND ----------
 
 
 def load_table(layer_root, source, table) -> dict:
@@ -101,13 +102,13 @@ def load_table(layer_root, source, table) -> dict:
     if data["table_name"] != table:
         raise MetadataError(f"table_name '{data['table_name']}' != file name '{table}'")
     return data
-# %%
+# COMMAND ----------
 
 
 def models_folder(layer_root, source) -> Path:
     """Folder holding the source's model object specs (may not exist)."""
     return source_folder(layer_root, source) / "models"
-# %%
+# COMMAND ----------
 
 
 def list_models(layer_root, source) -> list:
@@ -116,7 +117,7 @@ def list_models(layer_root, source) -> list:
     if not folder.is_dir():
         return []
     return sorted(p.stem for p in folder.glob("*.json"))
-# %%
+# COMMAND ----------
 
 
 def load_model(layer_root, source, model) -> dict:
@@ -128,7 +129,7 @@ def load_model(layer_root, source, model) -> dict:
     if data["model_name"] != model:
         raise MetadataError(f"model_name '{data['model_name']}' != file name '{model}'")
     return data
-# %%
+# COMMAND ----------
 
 
 def load_all(layer_root, source) -> dict:
@@ -139,27 +140,27 @@ def load_all(layer_root, source) -> dict:
 
 
 # ---------------------------------------------------------------- paths
-# %%
+# COMMAND ----------
 
 
 def bronze_table(src, table_name: str) -> str:
     """Bronze raw-trusted Unity Catalog table: <catalog>.<schema>.<source>_<table>."""
     b = src["bronze"]
     return f"{b['catalog']}.{b['schema']}.{src['source_name']}_{table_name}"
-# %%
+# COMMAND ----------
 
 
 def cleaned_path(src, table_name: str) -> str:
     """Cleaned Delta folder: <cleaned_volume>/<source>_<table>/"""
     vol = src["clean"]["volume"].rstrip("/")
     return f"{vol}/{src['source_name']}_{table_name}"
-# %%
+# COMMAND ----------
 
 
 def cleaned_rejected_path(src, table_name: str) -> str:
     """Quarantine folder for rows failing DQ rules in the clean sublayer."""
     return f"{cleaned_path(src, table_name)}_rejected"
-# %%
+# COMMAND ----------
 
 
 def _target(src, name: str) -> str:

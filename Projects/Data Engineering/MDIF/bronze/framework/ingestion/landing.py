@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Bronze landing step: convert any source format to CSV files.
 
 This is the FILE ZONE of the bronze layer: every load writes NEW CSV
@@ -30,7 +31,7 @@ dedupe across accumulated landing files is deterministic: the latest
 load always wins for the same key.
 """
 
-# %%
+# COMMAND ----------
 from pyspark.sql import functions as F
 
 from ..utils.logger import get_logger
@@ -38,7 +39,7 @@ from ..utils.metadata_reader import landing_path, raw_trusted_path, source_data_
 from ..utils.writer import delta_path_exists
 
 log = get_logger("mdif.bronze.landing")
-# %%
+# COMMAND ----------
 
 
 def _read_source(spark, src, tbl, run_as_date=""):
@@ -61,7 +62,7 @@ def _read_source(spark, src, tbl, run_as_date=""):
 
     path = source_data_path(src, tbl)
     return spark.read.format(fmt).options(**opts).load(path)
-# %%
+# COMMAND ----------
 
 
 def _read_custom_notebook(spark, src, tbl, run_as_date=""):
@@ -99,7 +100,7 @@ def _read_custom_notebook(spark, src, tbl, run_as_date=""):
     df = spark.read.format("csv").option("header", True).load(out_path)
     log.info(f"custom notebook returned {df.count()} raw rows from {out_path}")
     return df
-# %%
+# COMMAND ----------
 
 
 def _cleanup_notebook_tmp(spark, src, tbl):
@@ -112,7 +113,7 @@ def _cleanup_notebook_tmp(spark, src, tbl):
         if e.name.startswith(prefix):
             dbutils.fs.rm(e.path, True)
             log.info(f"removed temp folder {e.path}")
-# %%
+# COMMAND ----------
 
 
 def _read_excel(spark, src, tbl, opts):
@@ -135,7 +136,7 @@ def _read_excel(spark, src, tbl, opts):
         pdf = read_xlsx(path, sheet=sheet, header=header)
     log.info(f"excel read {path}: {len(pdf)} rows")
     return spark.createDataFrame(pdf)
-# %%
+# COMMAND ----------
 
 
 def _apply_incremental(spark, src, tbl, df):
@@ -157,7 +158,7 @@ def _apply_incremental(spark, src, tbl, df):
         return df
     log.info(f"incremental landing: {column} > {last}")
     return df.filter(F.col(column).cast("timestamp") > F.lit(last))
-# %%
+# COMMAND ----------
 
 
 def run_landing(spark, src, tbl, ctx=None):

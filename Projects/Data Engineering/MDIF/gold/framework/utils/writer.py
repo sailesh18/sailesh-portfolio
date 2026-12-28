@@ -1,6 +1,7 @@
+# Databricks notebook source
 """Writers for the Gold layer: Unity Catalog managed reporting tables."""
 
-# %%
+# COMMAND ----------
 from delta.tables import DeltaTable
 from pyspark.sql import functions as F
 
@@ -12,7 +13,7 @@ log = get_logger("mdif.gold.writer")
 _SCD2_NEVER_TRACKED = ("_mdif_ingest_ts", "mdif_ingest_ts", "_mdif_source",
                        "mdif_source", "_mdif_table", "mdif_table",
                        "effective_from", "effective_to", "is_current")
-# %%
+# COMMAND ----------
 
 
 def _derive_tracked(df, keys):
@@ -22,7 +23,7 @@ def _derive_tracked(df, keys):
     cols = [c for c in df.columns if c not in keys and c not in _SCD2_NEVER_TRACKED]
     log.info(f"scd2: tracked columns derived: {cols}")
     return cols
-# %%
+# COMMAND ----------
 
 
 def ensure_schema(spark, full_name: str) -> None:
@@ -31,7 +32,7 @@ def ensure_schema(spark, full_name: str) -> None:
     if len(parts) < 3:
         raise ValueError(f"Expected catalog.schema.table, got '{full_name}'")
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {'.'.join(parts[:2])}")
-# %%
+# COMMAND ----------
 
 
 def write_uc_table(spark, full_name: str, df, mode: str = "overwrite") -> int:
@@ -40,7 +41,7 @@ def write_uc_table(spark, full_name: str, df, mode: str = "overwrite") -> int:
     count = df.count()
     df.write.format("delta").mode(mode).saveAsTable(full_name)
     return count
-# %%
+# COMMAND ----------
 
 
 def table_exists(spark, full_name: str) -> bool:
@@ -56,7 +57,7 @@ def table_exists(spark, full_name: str) -> bool:
     except Exception as exc:
         log.debug(f"table_exists({full_name}) -> {type(exc).__name__}: {exc}")
         return False
-# %%
+# COMMAND ----------
 
 
 def merge_upsert(spark, full_name: str, df, keys) -> int:
@@ -75,7 +76,7 @@ def merge_upsert(spark, full_name: str, df, keys) -> int:
         log.info(f"'{full_name}' does not exist yet; creating via append")
         df.write.format("delta").mode("append").saveAsTable(full_name)
     return count
-# %%
+# COMMAND ----------
 
 
 def merge_scd2(spark, full_name: str, df, keys, tracked_columns=None) -> int:

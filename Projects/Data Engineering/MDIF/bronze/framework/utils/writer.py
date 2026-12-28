@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Writers for the Bronze layer.
 
 Bronze landing is CSV files inside a Unity Catalog volume; bronze
@@ -7,7 +8,7 @@ a managed Unity Catalog table, so this module provides volume, table
 and audit writers.
 """
 
-# %%
+# COMMAND ----------
 from delta.tables import DeltaTable
 from pyspark.sql import functions as F
 
@@ -19,7 +20,7 @@ log = get_logger("mdif.bronze.writer")
 _SCD2_NEVER_TRACKED = ("_mdif_ingest_ts", "mdif_ingest_ts", "_mdif_source",
                        "mdif_source", "_mdif_table", "mdif_table",
                        "effective_from", "effective_to", "is_current")
-# %%
+# COMMAND ----------
 
 
 def _derive_tracked(df, keys):
@@ -29,7 +30,7 @@ def _derive_tracked(df, keys):
     cols = [c for c in df.columns if c not in keys and c not in _SCD2_NEVER_TRACKED]
     log.info(f"scd2: tracked columns derived: {cols}")
     return cols
-# %%
+# COMMAND ----------
 
 
 def ensure_schema(spark, full_name: str) -> None:
@@ -38,7 +39,7 @@ def ensure_schema(spark, full_name: str) -> None:
     if len(parts) < 3:
         raise ValueError(f"Expected catalog.schema.table, got '{full_name}'")
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {'.'.join(parts[:2])}")
-# %%
+# COMMAND ----------
 
 
 def table_exists(spark, full_name: str) -> bool:
@@ -54,7 +55,7 @@ def table_exists(spark, full_name: str) -> bool:
     except Exception as exc:
         log.debug(f"table_exists({full_name}) -> {type(exc).__name__}: {exc}")
         return False
-# %%
+# COMMAND ----------
 
 
 def write_uc_table(spark, full_name: str, df, mode: str = "append") -> int:
@@ -63,7 +64,7 @@ def write_uc_table(spark, full_name: str, df, mode: str = "append") -> int:
     count = df.count()
     df.write.format("delta").mode(mode).saveAsTable(full_name)
     return count
-# %%
+# COMMAND ----------
 
 
 def merge_uc_table(spark, full_name: str, df, keys) -> int:
@@ -88,7 +89,7 @@ def merge_uc_table(spark, full_name: str, df, keys) -> int:
         log.info(f"'{full_name}' missing or keyless; creating via append")
         df.write.format("delta").mode("append").saveAsTable(full_name)
     return count
-# %%
+# COMMAND ----------
 
 
 def merge_scd2(spark, full_name: str, df, keys, tracked_columns=None) -> int:
@@ -146,7 +147,7 @@ def merge_scd2(spark, full_name: str, df, keys, tracked_columns=None) -> int:
     out.write.format("delta").mode("append").saveAsTable(full_name)
     log.info(f"scd2: {count} new versions appended to '{full_name}'")
     return count
-# %%
+# COMMAND ----------
 
 
 def delta_path_exists(spark, path: str) -> bool:
@@ -162,7 +163,7 @@ def delta_path_exists(spark, path: str) -> bool:
     except Exception as exc:
         log.debug(f"delta_path_exists({path}) -> {type(exc).__name__}: {exc}")
         return False
-# %%
+# COMMAND ----------
 
 
 def write_delta_path(spark, path: str, df, mode: str = "append") -> int:
@@ -170,7 +171,7 @@ def write_delta_path(spark, path: str, df, mode: str = "append") -> int:
     count = df.count()
     df.write.format("delta").mode(mode).save(path)
     return count
-# %%
+# COMMAND ----------
 
 
 def merge_delta_path(spark, path: str, df, keys) -> int:

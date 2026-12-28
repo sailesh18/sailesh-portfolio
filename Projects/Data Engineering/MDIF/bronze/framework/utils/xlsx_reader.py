@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Minimal .xlsx reader using only the standard library (zipfile + XML).
 
 Serverless compute ships pandas but not openpyxl; this module ingests
@@ -7,7 +8,7 @@ serials, formulas and charts are not evaluated - convert complex
 workbooks with pandas/openpyxl on a full runtime instead.
 """
 
-# %%
+# COMMAND ----------
 import io
 import re
 import xml.etree.ElementTree as ET
@@ -16,7 +17,7 @@ import zipfile
 _M = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _CELL_RE = re.compile(r"([A-Z]+)(\d+)$")
-# %%
+# COMMAND ----------
 
 
 def _col_index(letters: str) -> int:
@@ -24,7 +25,7 @@ def _col_index(letters: str) -> int:
     for ch in letters:
         n = n * 26 + (ord(ch) - 64)
     return n - 1
-# %%
+# COMMAND ----------
 
 
 def _sheet_paths(zf):
@@ -41,7 +42,7 @@ def _sheet_paths(zf):
             target = "xl/" + target
         out.append((sh.get("name"), target))
     return out
-# %%
+# COMMAND ----------
 
 
 def _cell_value(cell, shared):
@@ -66,7 +67,7 @@ def _cell_value(cell, shared):
         return int(f) if f.is_integer() else f
     except ValueError:
         return val
-# %%
+# COMMAND ----------
 
 
 def read_xlsx(path_or_file, sheet=0, header=True):

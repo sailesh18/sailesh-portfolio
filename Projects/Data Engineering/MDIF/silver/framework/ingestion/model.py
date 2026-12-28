@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Silver modelling sublayer: cleaned Parquet files -> metadata-defined UC objects.
 
 The UC ZONE of the silver layer. Every model object (dimension or fact)
@@ -32,7 +33,7 @@ write mode runs. Users add a dimension or fact by dropping a new JSON
 into models/; the next run of the silver job builds it. No code changes.
 """
 
-# %%
+# COMMAND ----------
 from pyspark.sql import Window
 from pyspark.sql import functions as F
 
@@ -41,13 +42,13 @@ from ..utils.metadata_reader import _target, cleaned_path
 from ..utils.writer import files_path_exists, merge_scd2, merge_upsert, write_uc_table
 
 log = get_logger("mdif.silver.model")
-# %%
+# COMMAND ----------
 
 
 def _substitute(expr: str, source: str) -> str:
     """Replace {{source}} in a column expression with the source name."""
     return expr.replace("{{source}}", source)
-# %%
+# COMMAND ----------
 
 
 def _input_frame(spark, src, tables, scope: str):
@@ -77,7 +78,7 @@ def _input_frame(spark, src, tables, scope: str):
     for extra in frames[1:]:
         df = df.unionByName(extra)
     return df
-# %%
+# COMMAND ----------
 
 
 def run_models(spark, src, tables, models, ctx=None):

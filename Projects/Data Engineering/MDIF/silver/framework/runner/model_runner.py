@@ -1,3 +1,4 @@
+# Databricks notebook source
 """MDIF Silver model task (single task after clean_tables).
 
 Runs every metadata-defined model object (dimensions / facts) for a
@@ -8,7 +9,7 @@ Usage (as a job spark_python_task):
     python model_runner.py --source banking [--layer-root /Workspace/.../MDIF/silver]
 """
 
-# %%
+# COMMAND ----------
 import argparse
 import sys
 from datetime import datetime
@@ -17,14 +18,14 @@ DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/silver"
 )
-# %%
+# COMMAND ----------
 
 
 def bootstrap(layer_root: str) -> None:
     """Make the silver framework package importable from the workspace folder."""
     if layer_root not in sys.path:
         sys.path.insert(0, layer_root)
-# %%
+# COMMAND ----------
 
 
 def main() -> int:

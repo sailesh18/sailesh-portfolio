@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Load and validate MDIF Gold layer metadata.
 
 Layout:
@@ -5,7 +6,7 @@ Layout:
     gold/metadata/<source>/<report>.json       -> reporting table metadata
 """
 
-# %%
+# COMMAND ----------
 import json
 from pathlib import Path
 
@@ -18,12 +19,12 @@ REQUIRED_TABLE_FIELDS = {"table_name", "report"}
 
 DEFAULT_TARGETS = {"catalog": "workspace", "schema": "mdif_gold"}
 DEFAULT_AUDIT_TABLE = "workspace.mdif_audit.mdif_ingestion_audit"
-# %%
+# COMMAND ----------
 
 
 class MetadataError(Exception):
     """Raised when a metadata file is missing, invalid or inconsistent."""
-# %%
+# COMMAND ----------
 
 
 def _read_json(path: Path) -> dict:
@@ -33,12 +34,12 @@ def _read_json(path: Path) -> dict:
         return json.loads(path.read_text())
     except json.JSONDecodeError as exc:
         raise MetadataError(f"Invalid JSON in {path}: {exc}") from exc
-# %%
+# COMMAND ----------
 
 
 def metadata_root(layer_root) -> Path:
     return Path(layer_root) / "metadata"
-# %%
+# COMMAND ----------
 
 
 def source_folder(layer_root, source) -> Path:
@@ -46,7 +47,7 @@ def source_folder(layer_root, source) -> Path:
     if not folder.is_dir():
         raise MetadataError(f"Source metadata folder not found: {folder}")
     return folder
-# %%
+# COMMAND ----------
 
 
 def list_tables(layer_root, source) -> list:
@@ -56,7 +57,7 @@ def list_tables(layer_root, source) -> list:
     if not tables:
         raise MetadataError(f"No report metadata files in {folder} (expected <report>.json)")
     return tables
-# %%
+# COMMAND ----------
 
 
 def load_source(layer_root, source) -> dict:
@@ -75,7 +76,7 @@ def load_source(layer_root, source) -> dict:
     data["audit"].setdefault("table", DEFAULT_AUDIT_TABLE)
     data.setdefault("max_concurrency", 4)
     return data
-# %%
+# COMMAND ----------
 
 
 def load_table(layer_root, source, table) -> dict:
@@ -89,7 +90,7 @@ def load_table(layer_root, source, table) -> dict:
     if not data["report"].get("query"):
         raise MetadataError(f"{table}.json: report.query is required")
     return data
-# %%
+# COMMAND ----------
 
 
 def load_all(layer_root, source) -> dict:
@@ -99,7 +100,7 @@ def load_all(layer_root, source) -> dict:
 
 
 # ---------------------------------------------------------------- paths
-# %%
+# COMMAND ----------
 
 
 def gold_table(src, tbl) -> str:

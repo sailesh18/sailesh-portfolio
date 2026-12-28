@@ -11,7 +11,7 @@
         "symboltoken": "1660",
         "exchange": "NSE",
         "interval": "ONE_DAY",
-        "days": 1
+        "days": 5
       }
     }
   },

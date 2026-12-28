@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Bronze API connector: fetch source data from REST APIs.
 
 Implements the Angel One SmartAPI provider - the same REST calls the
@@ -26,7 +27,7 @@ Table metadata drives the fetch (source.api block):
     days         lookback window, default 400 (candles)
 """
 
-# %%
+# COMMAND ----------
 import base64
 import datetime as dt
 import hashlib
@@ -56,12 +57,12 @@ DEFAULT_EXCHANGE = "NSE"
 # Header values observed from smartapi-python's requestHeaders(): the public
 # IP is the hardcoded fallback the SDK itself sends; local IP is loopback.
 _MAC = ":".join(re.findall("..", "%012x" % uuid.getnode()))
-# %%
+# COMMAND ----------
 
 
 class ApiSourceError(RuntimeError):
     """API login or fetch failed."""
-# %%
+# COMMAND ----------
 
 
 def _totp(secret_b32: str) -> str:
@@ -71,7 +72,7 @@ def _totp(secret_b32: str) -> str:
     o = digest[-1] & 0x0F
     code = (struct.unpack(">I", digest[o:o + 4])[0] & 0x7FFFFFFF) % 1_000_000
     return f"{code:06d}"
-# %%
+# COMMAND ----------
 
 
 def read_uc_secrets(scope: str, names) -> dict:
@@ -93,7 +94,7 @@ def read_uc_secrets(scope: str, names) -> dict:
             raise ApiSourceError(f"secret '{name}' is empty")
         out[name] = value
     return out
-# %%
+# COMMAND ----------
 
 
 class AngelOneClient:
@@ -200,7 +201,7 @@ class AngelOneClient:
                  "low": float(d.get("low") or 0),
                  "close": float(d.get("ltp") or d.get("close") or 0),
                  "volume": int(float(d.get("volume") or 0))}]
-# %%
+# COMMAND ----------
 
 
 def fetch_api_dataframe(spark, src, tbl):

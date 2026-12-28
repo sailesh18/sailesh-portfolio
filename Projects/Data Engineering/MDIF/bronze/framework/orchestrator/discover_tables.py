@@ -1,3 +1,4 @@
+# Databricks notebook source
 """MDIF Bronze discover task (first task of every generated bronze job).
 
 Lists the table metadata files for a source, validates each one loads, and
@@ -8,7 +9,7 @@ Usage (as a job spark_python_task):
     python discover_tables.py --source retail_sales [--table t] [--layer-root .../MDIF/bronze]
 """
 
-# %%
+# COMMAND ----------
 import argparse
 import json
 import sys
@@ -17,7 +18,7 @@ DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/bronze"
 )
-# %%
+# COMMAND ----------
 
 
 def main() -> int:

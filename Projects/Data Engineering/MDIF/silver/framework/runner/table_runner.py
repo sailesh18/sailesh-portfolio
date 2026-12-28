@@ -1,3 +1,4 @@
+# Databricks notebook source
 """MDIF Silver per-table task (one For Each iteration of the clean sublayer).
 
 Runs the CLEAN step for a single table, driven entirely by the silver
@@ -10,7 +11,7 @@ Usage (as a job spark_python_task):
         [--steps clean] [--layer-root /Workspace/.../MDIF/silver]
 """
 
-# %%
+# COMMAND ----------
 import argparse
 import sys
 from datetime import datetime
@@ -19,14 +20,14 @@ DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/silver"
 )
-# %%
+# COMMAND ----------
 
 
 def bootstrap(layer_root: str) -> None:
     """Make the silver framework package importable from the workspace folder."""
     if layer_root not in sys.path:
         sys.path.insert(0, layer_root)
-# %%
+# COMMAND ----------
 
 
 def main() -> int:

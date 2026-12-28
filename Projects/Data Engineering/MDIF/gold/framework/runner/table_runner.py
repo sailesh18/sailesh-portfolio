@@ -1,3 +1,4 @@
+# Databricks notebook source
 """MDIF Gold per-table task (one For Each iteration).
 
 Materializes a single reporting table, driven entirely by the gold metadata
@@ -9,7 +10,7 @@ Usage (as a job spark_python_task):
         [--layer-root /Workspace/.../MDIF/gold]
 """
 
-# %%
+# COMMAND ----------
 import argparse
 import sys
 from datetime import datetime
@@ -18,14 +19,14 @@ DEFAULT_LAYER_ROOT = (
     "/Workspace/Users/saileshbattlenet@gmail.com/"
     "sailesh-portfolio/Projects/Data Engineering/MDIF/gold"
 )
-# %%
+# COMMAND ----------
 
 
 def bootstrap(layer_root: str) -> None:
     """Make the gold framework package importable from the workspace folder."""
     if layer_root not in sys.path:
         sys.path.insert(0, layer_root)
-# %%
+# COMMAND ----------
 
 
 def main() -> int:

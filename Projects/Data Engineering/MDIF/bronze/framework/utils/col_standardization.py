@@ -1,8 +1,9 @@
+# Databricks notebook source
 """Column standardization for the Bronze raw-trusted layer."""
 
-# %%
+# COMMAND ----------
 import re
-# %%
+# COMMAND ----------
 
 
 def to_snake_case(name: str) -> str:
@@ -18,7 +19,7 @@ def to_snake_case(name: str) -> str:
     s = re.sub(r"[\s\-]+", "_", s)  # spaces/hyphens -> underscore
     s = re.sub(r"_+", "_", s).strip("_").lower()
     return s or "col"
-# %%
+# COMMAND ----------
 
 
 def standardize_columns(df):

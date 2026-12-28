@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Load and validate MDIF Bronze layer metadata.
 
 Layout:
@@ -5,7 +6,7 @@ Layout:
     bronze/metadata/<source>/<table>.json   -> table-level metadata
 """
 
-# %%
+# COMMAND ----------
 import json
 from pathlib import Path
 
@@ -20,12 +21,12 @@ DEFAULT_LANDING_VOLUME = "/Volumes/workspace/mdif_bronze/landing"
 DEFAULT_RAW_TRUSTED_VOLUME = "/Volumes/workspace/mdif_bronze/raw_trusted"
 DEFAULT_RAW_TRUSTED_TARGETS = {"catalog": "workspace", "schema": "mdif_bronze"}
 DEFAULT_AUDIT_TABLE = "workspace.mdif_audit.mdif_ingestion_audit"
-# %%
+# COMMAND ----------
 
 
 class MetadataError(Exception):
     """Raised when a metadata file is missing, invalid or inconsistent."""
-# %%
+# COMMAND ----------
 
 
 def _read_json(path: Path) -> dict:
@@ -35,12 +36,12 @@ def _read_json(path: Path) -> dict:
         return json.loads(path.read_text())
     except json.JSONDecodeError as exc:
         raise MetadataError(f"Invalid JSON in {path}: {exc}") from exc
-# %%
+# COMMAND ----------
 
 
 def metadata_root(layer_root) -> Path:
     return Path(layer_root) / "metadata"
-# %%
+# COMMAND ----------
 
 
 def source_folder(layer_root, source) -> Path:
@@ -48,7 +49,7 @@ def source_folder(layer_root, source) -> Path:
     if not folder.is_dir():
         raise MetadataError(f"Source metadata folder not found: {folder}")
     return folder
-# %%
+# COMMAND ----------
 
 
 def list_tables(layer_root, source) -> list:
@@ -58,7 +59,7 @@ def list_tables(layer_root, source) -> list:
     if not tables:
         raise MetadataError(f"No table metadata files in {folder} (expected <table>.json)")
     return tables
-# %%
+# COMMAND ----------
 
 
 def load_source(layer_root, source) -> dict:
@@ -86,7 +87,7 @@ def load_source(layer_root, source) -> dict:
     data["audit"].setdefault("table", DEFAULT_AUDIT_TABLE)
     data.setdefault("max_concurrency", 4)
     return data
-# %%
+# COMMAND ----------
 
 
 def load_table(layer_root, source, table) -> dict:
@@ -98,7 +99,7 @@ def load_table(layer_root, source, table) -> dict:
     if data["table_name"] != table:
         raise MetadataError(f"table_name '{data['table_name']}' != file name '{table}'")
     return data
-# %%
+# COMMAND ----------
 
 
 def load_all(layer_root, source) -> dict:
@@ -108,28 +109,28 @@ def load_all(layer_root, source) -> dict:
 
 
 # ---------------------------------------------------------------- paths
-# %%
+# COMMAND ----------
 
 
 def landing_path(src, tbl) -> str:
     """CSV landing folder for a table: <landing_volume>/<source>/<table>/"""
     vol = src["landing"]["volume"].rstrip("/")
     return f"{vol}/{src['source_name']}/{tbl['table_name']}"
-# %%
+# COMMAND ----------
 
 
 def raw_trusted_path(src, tbl) -> str:
     """Legacy volume path for raw-trusted Delta (superseded by UC tables)."""
     vol = src["raw_trusted"]["volume"].rstrip("/")
     return f"{vol}/{src['source_name']}/{tbl['table_name']}"
-# %%
+# COMMAND ----------
 
 
 def raw_trusted_table(src, tbl) -> str:
     """Raw-trusted Unity Catalog table: <catalog>.<schema>.<source>_<table>."""
     t = src["raw_trusted"]["target"]
     return f"{t['catalog']}.{t['schema']}.{src['source_name']}_{tbl['table_name']}"
-# %%
+# COMMAND ----------
 
 
 def source_data_path(src, tbl) -> str:

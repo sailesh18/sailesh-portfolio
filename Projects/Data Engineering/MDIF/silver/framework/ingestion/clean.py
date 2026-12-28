@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Silver clean sublayer: bronze raw-trusted UC table -> cleaned Parquet files.
 
 The FILE ZONE of the silver layer: every load writes NEW Parquet files
@@ -17,7 +18,7 @@ are dropped - history belongs to the UC zones, not the file zones. Every
 row is stamped _mdif_source so 'scope: all' model objects can read it.
 """
 
-# %%
+# COMMAND ----------
 from pyspark.sql import functions as F
 
 from ..utils.dq_checks import apply_dq_rules, dedupe
@@ -28,7 +29,7 @@ from ..utils.writer import write_files
 log = get_logger("mdif.silver.clean")
 
 _SCD2_BOOKKEEPING = ("effective_from", "effective_to", "is_current")
-# %%
+# COMMAND ----------
 
 
 def run_clean(spark, src, tbl, ctx=None):

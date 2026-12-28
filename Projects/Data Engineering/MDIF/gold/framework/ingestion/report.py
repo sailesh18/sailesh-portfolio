@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Gold reporting step: materialize a SQL SELECT into a reporting table.
 
 Each report's metadata defines:
@@ -10,13 +11,13 @@ Each report's metadata defines:
 The target is <catalog>.<schema>.<report_name> in the gold targets.
 """
 
-# %%
+# COMMAND ----------
 from ..utils.logger import get_logger
 from ..utils.metadata_reader import gold_table
 from ..utils.writer import merge_scd2, merge_upsert, write_uc_table
 
 log = get_logger("mdif.gold.report")
-# %%
+# COMMAND ----------
 
 
 def run_report(spark, src, tbl, ctx=None):

@@ -11,7 +11,7 @@
         "symbol": "CL=F",
         "exchange": "NSE",
         "interval": "ONE_DAY",
-        "days": 1
+        "days": 5
       }
     }
   },

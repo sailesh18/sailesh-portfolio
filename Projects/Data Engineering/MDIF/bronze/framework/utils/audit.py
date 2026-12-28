@@ -1,3 +1,4 @@
+# Databricks notebook source
 """Ingestion audit trail (shared table across MDIF layers).
 
 Every step of every table appends one row to the audit table named in the
@@ -5,7 +6,7 @@ source metadata (default: workspace.mdif_audit.mdif_ingestion_audit) with the
 layer column identifying bronze / silver / gold.
 """
 
-# %%
+# COMMAND ----------
 import os
 from datetime import datetime, timezone
 
@@ -31,7 +32,7 @@ AUDIT_SCHEMA = T.StructType([
     T.StructField("run_id", T.StringType()),
     T.StructField("run_as_date", T.StringType()),
 ])
-# %%
+# COMMAND ----------
 
 
 def get_run_context(spark=None) -> dict:
@@ -50,7 +51,7 @@ def get_run_context(spark=None) -> dict:
                 except Exception:
                     pass
     return ctx
-# %%
+# COMMAND ----------
 
 
 def write_audit(spark, audit_cfg: dict, record: dict) -> None:
