@@ -558,8 +558,8 @@ def embeddings_view(emb, texts, backend_name):
 
 
 # =============================================================================== results
-def results_view(*, mode, label, query_tokens, order, texts_html, main, kw, sem, rrf, kw_rank, sem_rank, rrf_rank,
-                 rrf_k, kw_part, sem_part, n_chunks, previews, show_rows=60):
+def _results_parts(*, mode, label, query_tokens, order, texts_html, main, kw, sem, rrf, kw_rank, sem_rank, rrf_rank,
+                   rrf_k, kw_part, sem_part, n_chunks, previews, show_rows=60):
     fam = mode.split()[0]
     mc, mi, micon = MODE[fam]
     mx = {"kw": max(kw.max(), 1e-9), "sem": max(sem.max(), 1e-9), "rrf": max(rrf.max(), 1e-9)}
@@ -766,6 +766,12 @@ def results_view(*, mode, label, query_tokens, order, texts_html, main, kw, sem,
     $$('#tbl tr.row').forEach(r => { r.addEventListener('pointerenter', () => { const g = $$('.bg').find(x => x.dataset.c === r.dataset.chunk);
         if(g) g.dispatchEvent(new Event('pointerenter')); }); r.addEventListener('pointerleave', () => $$('.bg').forEach(g => g.dispatchEvent(new Event('pointerleave')))); });
     """
+    return body, css, js
+
+
+def results_view(**kw):
+    """Standalone render of the scoring breakdown (kept for reuse)."""
+    body, css, js = _results_parts(**kw)
     render(body, height=1500, css=css, script=js)
 
 
@@ -1032,3 +1038,112 @@ def chat_context(entries, model_label):
         )
     body.append("</div>")
     render("".join(body), height=120, css=css)
+
+
+# =============================================================================== chat: retrieval reveal (smooth, zero-rerun)
+def retrieval_reveal(*, ti, query, ctx_k, kw_top, sem_top, fused_top, **results):
+    """The "How retrieval happened" control under a chat answer — one self-contained component:
+    a springy switch button plus an accordion panel that opens with a buttery grid-rows animation,
+    entirely client-side (clicking never triggers a Streamlit rerun, so nothing flickers).
+    Every open replays the animated retrieval story and the full scoring breakdown."""
+    rbody, rcss, rjs = _results_parts(**results)
+
+    css = """
+    .story{ display:flex; align-items:stretch; gap:9px; padding:14px 16px; }
+    .node{ flex:1 1 0; min-width:0; display:flex; align-items:center; gap:10px; padding:9px 12px; border-radius:13px; background:#fff;
+      border:1px solid var(--line); animation:rise .6s var(--ease) backwards; position:relative;
+      transition:transform .35s var(--spring), box-shadow .3s, border-color .3s; }
+    .node:hover{ transform:translateY(-4px) scale(1.02); box-shadow:0 14px 26px -14px rgba(29,42,109,.45); }
+    .node .ic{ flex:none; width:34px; height:34px; border-radius:10px; display:grid; place-items:center; transition:transform .4s var(--spring); }
+    .node:hover .ic{ transform:rotate(-8deg) scale(1.12); }
+    .node b{ font-size:12px; display:block; line-height:1.25; letter-spacing:-.01em; }
+    .node small{ font-size:11px; color:var(--muted); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:block; }
+    .q{ border-color:color-mix(in srgb, var(--ink) 25%, #fff); } .q .ic{ background:color-mix(in srgb, var(--ink) 10%, #fff); color:var(--ink); }
+    .kw{ border-color:color-mix(in srgb, var(--kw) 32%, #fff); } .kw .ic{ background:color-mix(in srgb, var(--kw) 12%, #fff); color:var(--kw-ink); }
+    .sem{ border-color:color-mix(in srgb, var(--sem) 32%, #fff); } .sem .ic{ background:color-mix(in srgb, var(--sem) 12%, #fff); color:var(--sem-ink); }
+    .hyb{ border-color:color-mix(in srgb, var(--hyb) 38%, #fff); animation:rise .6s var(--ease) backwards, pulse 2.8s 1.2s infinite;
+      --pc:color-mix(in srgb, var(--hyb) 40%, transparent); }
+    .hyb .ic{ background:color-mix(in srgb, var(--hyb) 13%, #fff); color:var(--hyb-ink); }
+    .llm .ic{ background:var(--ink); color:#fff; }
+    .arrow{ flex:none; display:grid; place-items:center; color:var(--muted); animation:pop .5s var(--spring) backwards; }
+    .arrow svg{ animation:nudge 1.5s var(--ease) infinite; }
+    @keyframes nudge{ 0%,100%{ transform:translateX(0) } 50%{ transform:translateX(4px) } }
+    @media(max-width:860px){ .story{ flex-wrap:wrap; } .arrow{ transform:rotate(90deg); } .node{ flex:1 1 40%; } }
+
+    .rr-btn{ display:inline-flex; align-items:center; gap:11px; padding:8px 13px 8px 9px; border-radius:999px; border:1px solid var(--line2);
+      background:#fff; cursor:pointer; font:700 13px var(--ui); color:var(--text); box-shadow:0 1px 2px rgba(20,27,52,.06);
+      position:relative; overflow:hidden;
+      transition:transform .3s var(--spring), box-shadow .3s var(--ease), border-color .25s, background .3s, color .25s; }
+    .rr-btn:hover{ transform:translateY(-2px); border-color:color-mix(in srgb, var(--hyb) 60%, #fff); box-shadow:0 10px 24px -12px rgba(7,118,106,.45); }
+    .rr-btn:active{ transform:scale(.96); }
+    .rr-btn:focus-visible{ outline:2px solid var(--hyb); outline-offset:2px; }
+    .rr-btn.on{ background:color-mix(in srgb, var(--hyb) 10%, #fff); border-color:color-mix(in srgb, var(--hyb) 65%, #fff); color:var(--hyb-ink); }
+    .rr-sw{ flex:none; width:40px; height:22px; border-radius:999px; background:var(--line); position:relative; transition:background .35s var(--ease); }
+    .rr-btn.on .rr-sw{ background:var(--hyb); }
+    .rr-knob{ position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:999px; background:#fff; box-shadow:0 1px 3px rgba(20,27,52,.35);
+      transition:transform .5s var(--spring); }
+    .rr-btn.on .rr-knob{ transform:translateX(18px); }
+    .rr-lab{ display:inline-flex; align-items:center; gap:8px; }
+    .rr-lab svg{ color:var(--muted); transition:transform .4s var(--spring), color .3s; }
+    .rr-btn:hover .rr-lab svg{ transform:rotate(-10deg) scale(1.15); color:var(--hyb-ink); }
+    .rr-chev{ display:grid; place-items:center; color:var(--muted); transition:transform .5s var(--spring), color .3s; }
+    .rr-btn.on .rr-chev{ transform:rotate(180deg); color:var(--hyb-ink); }
+    .rr-panel{ display:grid; grid-template-rows:0fr; opacity:0; margin-top:0;
+      transition:grid-template-rows .65s var(--ease), opacity .5s var(--ease) .08s, margin-top .45s var(--ease); }
+    .rr.open .rr-panel{ grid-template-rows:1fr; opacity:1; margin-top:12px; }
+    .rr-in{ min-height:0; overflow:hidden; padding:10px 0 2px; transform:translateY(16px) scale(.992); filter:blur(4px);
+      transition:transform .6s var(--ease), filter .55s var(--ease); }
+    .rr.open .rr-in{ transform:none; filter:none; }
+    .rr-in .story{ margin-bottom:14px; }
+    """ + rcss
+
+    nodes = [
+        ("q", "message-circle", "Your question", query if len(query) <= 44 else query[:42] + "…"),
+        ("kw", "text-search", "BM25 ranks chunks", "best match: chunk %s" % kw_top if kw_top is not None else "no query word matched"),
+        ("sem", "brain-circuit", "Cosine ranks chunks", "best match: chunk %s" % sem_top),
+        ("hyb", "git-merge", "RRF fuses the ranks", "winner: chunk %s" % fused_top),
+        ("llm", "bot", "Top %s chunks" % ctx_k, "pasted into the prompt"),
+    ]
+    parts = []
+    for i, (cls, ic, b, small) in enumerate(nodes):
+        parts.append('<div class="node %s" style="animation-delay:%dms"><span class="ic">%s</span>'
+                     '<span style="min-width:0"><b>%s</b><small>%s</small></span></div>'
+                     % (cls, i * 110, icon(ic, 18), H.escape(b), H.escape(str(small))))
+        if i < len(nodes) - 1:
+            parts.append('<span class="arrow" style="animation-delay:%dms">%s</span>' % (i * 110 + 70, icon("chevron-right", 16)))
+    story = '<div class="story surf tilt">%s</div>' % "".join(parts)
+
+    html = (
+        '<div class="rr">'
+        '<button class="rr-btn ripple" type="button" aria-expanded="false" aria-controls="rr-panel"'
+        ' title="Show the full scoring breakdown behind this answer: BM25 and cosine scores, the RRF fusion, the rank journey and the sortable scoring table.">'
+        '<span class="rr-sw"><i class="rr-knob"></i></span>'
+        '<span class="rr-lab">%sHow retrieval happened</span>'
+        '<span class="rr-chev">%s</span></button>'
+        '<div class="rr-panel" id="rr-panel"><div class="rr-in">%s%s</div></div></div>'
+        % (icon("crosshair", 17), icon("chevron-down", 15), story, rbody)
+    )
+    js = r"""
+    /* the smooth toggle: pure client-side, no Streamlit rerun, so nothing flickers */
+    const root = $('.rr'), btn = $('.rr-btn'), KEY = 'rr-open-__TI__';
+    let saved = null; try{ saved = localStorage.getItem(KEY); }catch(e){}
+    if (saved === '1'){ root.classList.add('open'); btn.classList.add('on'); btn.setAttribute('aria-expanded', 'true'); }
+    function replay(){                       // re-run every count-up and CSS animation inside the panel
+      if (REDUCED) return;
+      const els = $$('.rr-in *').filter(el => { const n = getComputedStyle(el).animationName; return n && n !== 'none'; });
+      els.forEach(el => el.style.animation = 'none');
+      root.getBoundingClientRect();          // one reflow, then let the styles back in
+      els.forEach(el => el.style.animation = '');
+      countUp(root);
+    }
+    btn.addEventListener('click', () => {
+      const on = root.classList.toggle('open');
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-expanded', on);
+      try{ localStorage.setItem(KEY, on ? '1' : '0'); }catch(e){}
+      if (on) setTimeout(replay, 150);        // the show replays on every open
+      fit();
+    });
+    """.replace("__TI__", str(ti)) + "\n" + rjs
+    render(html, height=64, css=css, script=js)
+
