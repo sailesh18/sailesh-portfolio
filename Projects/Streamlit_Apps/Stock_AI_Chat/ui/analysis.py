@@ -1,33 +1,33 @@
 """Stock Analysis tab - deep dives over the ingested MDIF warehouse tables.
 
-Read-only SQL via the Statement Execution API (the app's runtime identity), cached with
-st.cache_data. Every loader raises DataUnavailable on any warehouse problem, and the
-view turns that into a friendly inline card - a slow or stopped warehouse can never
-crash the page.
+Read-only SQL over Serverless Spark Connect (Databricks Connect), using the app's
+runtime service-principal identity, cached with st.cache_data. Every loader raises
+DataUnavailable on any compute problem, and the view turns that into a friendly
+inline card - a slow session can never crash the page.
 
 Charts + stat cards are real HTML/CSS/JS rendered through ui/charts.py (the theme
-iframe engine). The tab also embeds its own chatbot: an agent with warehouse tools
-(schemas in services/mdif_agent.py, executed here by _mdif_tool) that answers strictly
-from the ingested data.
+iframe engine). Chat lives on the AI Chat tab: its unified agent executes the
+warehouse tools (schemas in services/mdif_agent.py) through _mdif_tool here, so
+this tab stays read-only visuals with no chat box of its own.
 
 Tables used (workspace catalog, granted to the app service principal):
   mdif_silver.dim_stock, fact_daily_candles, fact_news_scored, dim_stock_fundamentals
   mdif_gold.rpt_market_pulse, market_brief
 """
-import time
-
+import datetime as _dt
+import decimal
+import uuid
 import pandas as pd
 import streamlit as st
 from databricks.sdk import WorkspaceClient
 
 from . import charts, panels
-from .icons import bg_url
 from .theme import _rail_icon
-from services.llm import CHAT_MODELS, ChatClient
-from services.mdif_agent import build_mdif_messages, run_mdif_agent
-from services.mdif_agent import tool_label as mdif_tool_label
+from services.news import market_news, news_for
+from services import flows as flows_svc, screen as screen_svc, technicals as technicals_svc
+from services.yahoo import candles as yahoo_candles
 
-WAREHOUSE_ID = "8d003f645faf8d43"
+WAREHOUSE_ID = "8d003f645faf8d43"  # unused: queries run on serverless Spark Connect
 
 _SENT_DOT = {
     "positive": '<svg width="9" height="9" viewBox="0 0 9 9"><circle cx="4.5" cy="4.5" r="4.5" fill="#0c9d6e"/></svg>',
@@ -36,8 +36,8 @@ _SENT_DOT = {
 }
 _RATING_TXT = {"strong_buy": "Strong buy", "buy": "Buy", "hold": "Hold",
                "underperform": "Underperform", "sell": "Sell"}
-_AV_BOT = bg_url("bot", "#0f57c2")
-_AV_USER = bg_url("user", "#5c6b85")
+# (the per-tab chatbot and its avatars are gone: the unified agent on the AI Chat
+#  tab runs these same warehouse tools through _mdif_tool above)
 
 
 class DataUnavailable(Exception):
@@ -45,6 +45,7 @@ class DataUnavailable(Exception):
 
 
 _w = None
+_spark = None
 
 
 def _client():
@@ -54,25 +55,77 @@ def _client():
     return _w
 
 
+def _connect_url():
+    """Spark Connect URL for the workspace's serverless endpoint with a fresh
+    service-principal OAuth token. The x-databricks-session-id header is how
+    Databricks routes a Spark Connect session to serverless compute."""
+    cfg = _client().config
+    tok = cfg.authenticate()["Authorization"].split(" ", 1)[1]
+    host = str(cfg.host or "").replace("https://", "").rstrip("/")
+    # Serverless REQUIRES the UserContext proto field on every RPC. pyspark fills it
+    # from the user_id URL param or SPARK_USER/USER env vars - Apps containers have
+    # none of those, so without this the request is rejected with INVALID_ARGUMENT.
+    uid = getattr(cfg, "client_id", None) or "stock-ai-chat"
+    return f"sc://{host}:443/;token={tok};x-databricks-session-id={uuid.uuid4()};user_id={uid}"
+
+
+def _session():
+    """Lazy OSS-pyspark Spark Connect session on Serverless compute (the workspace's
+    only engine). Auth comes from the app runtime's service-principal credentials
+    via the SDK env chain."""
+    global _spark
+    if _spark is None:
+        try:
+            from pyspark.sql import SparkSession
+            _spark = SparkSession.builder.remote(_connect_url()).getOrCreate()
+        except Exception as exc:  # noqa: BLE001
+            raise DataUnavailable(f"could not start the serverless Spark session: {exc}") from exc
+    return _spark
+
+
+def _cell(v):
+    """JSON/warehouse-safe scalar: None for nulls, ISO strings for dates, native numbers."""
+    if v is None or v is pd.NaT:
+        return None
+    if isinstance(v, float):
+        return None if v != v else v  # NaN -> None
+    if isinstance(v, _dt.datetime):
+        return v.isoformat(sep=" ")
+    if isinstance(v, _dt.date):
+        return v.isoformat()
+    if isinstance(v, decimal.Decimal):
+        return float(v)
+    if hasattr(v, "item"):  # numpy scalars
+        try:
+            return _cell(v.item())
+        except (TypeError, ValueError):
+            return str(v)
+    return v
+
+
 def _sql(statement: str) -> list:
-    """Run one read-only statement on the warehouse; return rows as list[dict].
-    The warehouse auto-resumes, so the first query after idle can take ~30s."""
+    """Run one read-only query on Serverless Spark Connect; return rows as list[dict].
+    The first query after idle pays the session/serverless startup (~10-30s).
+    SP OAuth tokens expire (~1h): on an auth failure the session is rebuilt with a
+    fresh token and the query retried once."""
+    global _spark
     try:
-        resp = _client().statement_execution.execute_statement(
-            warehouse_id=WAREHOUSE_ID, statement=statement, wait_timeout="50s")
+        df = _session().sql(statement)
+        records = df.toPandas().to_dict("records")
+    except DataUnavailable:
+        raise
     except Exception as exc:  # noqa: BLE001
-        raise DataUnavailable(f"could not reach the SQL warehouse: {exc}") from exc
-    deadline = time.time() + 90
-    while resp.status.state.value == "PENDING":
-        if time.time() > deadline:
-            raise DataUnavailable("warehouse query timed out - it may still be waking up, try again")
-        time.sleep(1.5)
-        resp = _client().statement_execution.get_statement(resp.statement_id)
-    if resp.status.state.value != "SUCCEEDED":
-        err = resp.status.error
-        raise DataUnavailable(str(err.message if err else resp.status.state.value))
-    cols = [c.name for c in resp.manifest.schema.columns]
-    return [dict(zip(cols, row)) for row in (resp.result.data_array if resp.result else [])]
+        msg = str(exc)
+        if "UNAUTHENTICATED" in msg or "401" in msg or "PERMISSION_DENIED" in msg:
+            _spark = None
+            try:
+                df = _session().sql(statement)
+                records = df.toPandas().to_dict("records")
+            except Exception as exc2:  # noqa: BLE001
+                raise DataUnavailable(f"query failed on serverless compute: {exc2}") from exc2
+        else:
+            raise DataUnavailable(f"query failed on serverless compute: {exc}") from exc
+    return [{k: _cell(v) for k, v in rec.items()} for rec in records]
 
 
 # ----------------------------------------------------------------- loaders
@@ -211,13 +264,11 @@ def _sec(icon, text, color="#0f57c2", bg="var(--inkbg)", sub=""):
 
 
 def _provenance() -> None:
-    """Thin strip: which medallion layers power this tab + how fresh the data is.
-    Every date is derived from the ingested tables themselves (MAX of the batch keys)."""
+    """One plain line: how fresh the ingested dataset is (non-technical wording)."""
     try:
         fr = freshness()
     except DataUnavailable:
         return
-    import datetime as _dt
 
     def _d(v):
         s = str(v or "")[:10]
@@ -228,48 +279,13 @@ def _provenance() -> None:
         except ValueError:
             return None
 
-    dates = {k: _d(fr.get(k)) for k in
-             ("pulse_date", "candle_key", "news_date", "brief_date")}
-    latest = max([d for d in dates.values() if d], default=None)
+    latest = max([d for d in map(_d, fr.values()) if d], default=None)
     if latest is None:
         return
     age = (_dt.date.today() - latest).days
     age_txt = "today" if age <= 0 else (f"{age} day{'s' if age > 1 else ''} ago")
-    age_col = "var(--pos-ink)" if age <= 1 else ("#b45309" if age <= 3 else "var(--neg-ink)")
-
-    def pill(txt, bg, fg):
-        return ('<span style="font:700 9.5px var(--ui);letter-spacing:.06em;text-transform:uppercase;'
-                'background:' + bg + ';color:' + fg + ';padding:2.5px 9px;border-radius:999px;">'
-                + txt + '</span>')
-
-    def src(label, d):
-        return ('<span style="font:600 11px var(--ui);color:var(--muted)">' + label
-                + ' <b style="color:var(--text);font-weight:700">'
-                + (f"{d:%d %b}" if d else "\u2014") + '</b></span>')
-
-    html = ('<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;'
-            'background:var(--surface2);border:1px solid var(--line);border-radius:12px;'
-            'padding:8px 14px;margin:2px 0 6px">'
-            '<span style="width:26px;height:26px;border-radius:8px;background:var(--inkbg);flex:none;'
-            'display:inline-flex;align-items:center;justify-content:center;color:var(--ink)">'
-            + _rail_icon("info", 14) + '</span>'
-            '<span style="font-size:12.5px;font-weight:700;color:var(--text)">'
-            "Stock analysis project's ingested dataset</span>"
-            + pill("Silver layer", "#eef2f8", "#4a5872")
-            + '<span style="font:600 11px var(--ui);color:var(--muted)">candles \u00b7 news \u00b7 fundamentals</span>'
-            + pill("Gold layer", "#fdf1d8", "#b45309")
-            + '<span style="font:600 11px var(--ui);color:var(--muted)">market pulse \u00b7 daily brief</span>'
-            + '<span style="flex:1"></span>'
-            + '<span style="font:700 12px var(--ui);color:' + age_col + '">Data as of '
-            + f"{latest:%d %b %Y}" + ' \u00b7 refreshed ' + age_txt + '</span>'
-            + '</div>'
-            '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;'
-            'margin:-2px 0 12px 15px">'
-            + src("candles", dates["candle_key"]) + src("news", dates["news_date"])
-            + src("pulse", dates["pulse_date"]) + src("brief", dates["brief_date"])
-            + '<span style="font:600 11px var(--ui);color:var(--muted)">'
-            'ingested daily, not live</span></div>')
-    st.markdown(html, unsafe_allow_html=True)
+    st.caption(f"Data as of {latest:%d %b %Y} \u00b7 daily batch, refreshed {age_txt} "
+               "\u00b7 news and market backdrop are live")
 
 
 # ----------------------------------------------------- chatbot tools (MDIF agent)
@@ -396,7 +412,9 @@ def _mdif_tool(name, args):
             f"operating {_pct(f.get('operating_margin'), signed=False)}",
             f"revenue growth {_pct(f.get('revenue_growth'))}, "
             f"earnings growth {_pct(f.get('earnings_growth'))}",
-            f"ROE {_pct(f.get('roe'), signed=False)}, debt/equity {g('debt_to_equity', '{:.1f}')}",
+            f"ROE {_pct(f.get('roe'), signed=False)}, "
+            + ("debt/equity n/a" if _num(f.get("debt_to_equity")) is None
+               else f"debt/equity {_num(f.get('debt_to_equity')) / 100:.2f}x"),
         ])
     if name == "compare_stocks":
         want = a.get("symbols") or []
@@ -448,115 +466,113 @@ def _mdif_tool(name, args):
         if not hl.empty:
             out.append(f"latest headline: {hl.iloc[0]['latest_headline']} ({hl.iloc[0]['short']})")
         return "\n".join(out)
+    if name == "get_live_news":
+        days = max(1, min(14, int(a.get("days") or 4)))
+        if a.get("symbol"):
+            s = _resolve(a["symbol"], syms)
+            items = news_for(s["symbol"], days=days, limit=8)
+            label = s["short"]
+        else:
+            items = market_news(days=days, limit=8)
+            label = "the Indian market"
+        if not items:
+            return (f"No live headlines found for {label} in the last {days} days "
+                    "(the live news feed is unreachable right now).")
+        out = [f"Live headlines for {label} (Google News, fetched just now, last {days} days):"]
+        for it in items:
+            when = f" ({it['ago']})" if it["ago"] else ""
+            pub = f" - {it['publisher']}" if it["publisher"] else ""
+            out.append(f"- {it['title']}{pub}{when}")
+        return "\n".join(out)
     if name == "get_market_brief":
         b = brief()
         if not b:
             raise ValueError("no market brief generated yet")
         return (f"AI daily market brief for {b['brief_date']} "
                 f"(model {b.get('model', '?')}):\n{b['brief_md']}")
+    if name == "get_technicals":
+        s = _resolve(a.get("symbol"), syms)
+        t = technicals_svc.compute(candles(s["symbol"]))
+        if not t:
+            raise ValueError(f"no candles ingested for {s['short']} yet")
+        out = [f"{s['short']} technicals (from ingested daily candles, "
+               f"latest close {_rupee(t.get('close'))}):"]
+        if t.get("sma50") is not None:
+            out.append(f"50-DMA {_rupee(t['sma50'])} - price {t['dist_sma50_pct']:+.1f}% from it")
+        if t.get("sma200") is not None:
+            cross = ("golden-cross state: 50-DMA above 200-DMA" if t.get("golden")
+                     else "50-DMA below 200-DMA")
+            out.append(f"200-DMA {_rupee(t['sma200'])} - price {t['dist_sma200_pct']:+.1f}% "
+                       f"from it ({cross})")
+        if t.get("rsi14") is not None:
+            mood = (" - overbought" if t["rsi14"] > 72 else
+                    " - weak momentum" if t["rsi14"] < 35 else "")
+            out.append(f"RSI(14) {t['rsi14']:.1f}{mood}")
+        if t.get("volume_z") is not None:
+            tail = " - SPIKE, check the news" if t["volume_z"] >= 2 else ""
+            out.append(f"latest volume {t['volume']:,.0f} ({t['volume_z']:+.1f} sd vs its "
+                       f"20-day average){tail}")
+        if t.get("ret_5d_pct") is not None:
+            out.append(f"5-day move {t['ret_5d_pct']:+.1f}%")
+        if t.get("trend_5v5_pct") is not None:
+            out.append(f"last 5 sessions vs prior 5: {t['trend_5v5_pct']:+.1f}%")
+        if t.get("low_20d") is not None:
+            out.append(f"20-session low {_rupee(t['low_20d'])}")
+        return "\n".join(out)
+    if name == "get_watchlist_screen":
+        dfp_all = pulse()
+        res = screen_svc.run(dfp_all, syms, fundamentals, candles, macro(),
+                             nifty=flows_svc.nifty_regime(yahoo_candles),
+                             fii=flows_svc.fii_dii(5))
+        out = [f"Watchlist screen - market regime: {res['regime'].upper()} "
+               f"({'; '.join(res['regime_why'])})",
+               "Verdicts from fixed rules (quality filter first, then valuation, trend, "
+               "regime - no LLM in the scoring):"]
+        for r in res["rows"]:
+            why = "; ".join(r["reasons"][:3]) or "no signals"
+            exit_s = "-" if r["exit_level"] is None else _rupee(r["exit_level"])
+            out.append(f"{r['short']}: {r['status'].upper()}, score {r['score']}/100 - {why}. "
+                       f"exit below {exit_s}, size cap {r['size_limit_pct']:.0f}% of portfolio")
+        return "\n".join(out)
     raise ValueError(f"unknown tool: {name}")
 
 
-# ----------------------------------------------------- chatbot UI
-
-_QUICK_PROMPTS = [
-    "Which sector looks strongest today?",
-    "Compare TCS and INFY",
-    "Best and worst sentiment today",
-    "How is my selected stock doing?",
-]
+# (chatbot UI removed - the AI Chat tab answers these questions with the same tools)
 
 
-def _active_service() -> str:
-    """Mirror the model choice made in the sidebar (custom model overrides)."""
-    custom = str(st.session_state.get("custom_model", "") or "").strip()
-    if custom:
-        return custom
-    label = st.session_state.get("model")
-    for m in CHAT_MODELS.values():
-        if m.get("label") == label:
-            return m["service"]
-    return CHAT_MODELS["gpt-oss-120b"]["service"]
-
-
-def _chat_context(dfp, pick, row) -> str:
-    """DATA section for the analysis chatbot: what is ingested right now."""
-    try:
-        b = brief()
-    except DataUnavailable:
-        b = {}
-    date = str(dfp["trade_date"].iloc[0]) if "trade_date" in dfp else "latest"
-    lines = [f"Latest ingested batch (trade date): {date}",
-             f"Selected in the tab right now: {pick['short']} ({pick['sector']})",
-             "Ingested stocks: " + ", ".join(s["short"] for s in symbols())]
-    if row is not None:
-        lines.append(f"Selected stock pulse: close {_rupee(row['close'])}, "
-                     f"day {_f(row['day_change_pct'])}%, "
-                     f"sentiment {_f(row['news_sentiment_avg'])}, rating {row['analyst_rating']}")
-    if b:
-        lines.append(f"A daily market brief exists for {b['brief_date']} "
-                     "(use get_market_brief when asked for a summary).")
-    return "\n".join(lines)
-
-
-def _render_chat(dfp, pick, row) -> None:
-    """Warehouse-grounded chatbot, docked top-right beside the charts."""
-    if "mdif_messages" not in st.session_state:
-        st.session_state["mdif_messages"] = [{
-            "role": "assistant",
-            "content": ("I answer strictly from the Stock analysis project's ingested "
-                        "dataset - 17 NSE stocks, daily batch. Tap a quick prompt or ask anything.")}]
-    _sec("message", "Ask the data", color="#0a8272", bg="var(--tealbg)",
-         sub="ingested dataset only · not live")
-    qcols = st.columns(2)
-    for i, qp in enumerate(_QUICK_PROMPTS):
-        if qcols[i % 2].button(qp, key=f"mdif_qp{i}", use_container_width=True):
-            st.session_state["mdif_pending"] = qp
-    for m in st.session_state["mdif_messages"]:
-        with st.chat_message(m["role"], avatar=_AV_BOT if m["role"] == "assistant" else _AV_USER):
-            st.markdown(m["content"])
-    prompt = st.chat_input("Ask about the 17 tracked stocks…", key="mdif_chat_input")
-    if not prompt:
-        prompt = st.session_state.pop("mdif_pending", None)
-    else:
-        st.session_state.pop("mdif_pending", None)
-    if not prompt:
-        return
-    st.session_state["mdif_messages"].append({"role": "user", "content": prompt})
-    with st.chat_message("user", avatar=_AV_USER):
-        st.markdown(prompt)
-    with st.chat_message("assistant", avatar=_AV_BOT):
-        try:
-            msgs = build_mdif_messages(st.session_state["mdif_messages"],
-                                       _chat_context(dfp, pick, row))
-            client = ChatClient(_active_service())
-
-            def _ots(name, args):
-                st.write(mdif_tool_label(name, args))
-
-            def _otd(name, args, result):
-                st.caption("done")
-
-            with st.status("Reading the ingested data…", expanded=True) as stt:
-                text, _ = run_mdif_agent(client, msgs, _mdif_tool,
-                                         on_tool_start=_ots, on_tool_done=_otd)
-                stt.update(label="Answer ready", state="complete", expanded=False)
-            reply = text or "(no answer was produced - please ask again)"
-        except Exception as exc:  # noqa: BLE001 - never crash the tab
-            reply = f"The data chat hit an error: {exc}"
-        st.markdown(reply)
-        st.session_state["mdif_messages"].append({"role": "assistant", "content": reply})
+# (plain-words fundamentals card removed - user found it noise; the agent still has
+#  get_fundamentals and the warehouse tools keep full data access)
 
 
 # ----------------------------------------------------------------- view
+_LOADER_HTML = """
+<style>
+@keyframes saPulse{0%,80%,100%{opacity:.25}40%{opacity:1}}
+.sa-loader{background:#f7f9fc;border:1px solid #e3e9f2;border-radius:16px;padding:20px 22px;margin:2px 0 14px}
+.sa-loader .dots span{display:inline-block;width:8px;height:8px;border-radius:50%;background:#0f57c2;margin-right:6px;animation:saPulse 1.2s infinite}
+.sa-loader .dots span:nth-child(2){animation-delay:.2s}
+.sa-loader .dots span:nth-child(3){animation-delay:.4s}
+.sa-loader b{font-size:14px;color:#22314f}
+.sa-loader .sub{font-size:12px;color:#5c6b85}
+</style>
+<div class="sa-loader"><div class="dots"><span></span><span></span><span></span></div>
+<b>Loading the Stock analysis project's ingested dataset</b><br>
+<span class="sub">Starting the compute session - the first load takes up to ~30 s. Data is ingested daily, not live.</span></div>
+"""
+
+
 def render(records: list = None) -> None:
     """The whole Stock Analysis tab. records = live portfolio (for the held badge)."""
+    boot = st.empty()
+    boot.markdown(_LOADER_HTML, unsafe_allow_html=True)
     try:
         syms = symbols()
         dfp = pulse()
     except DataUnavailable as exc:
+        boot.empty()
         st.error(f"Stock analysis data is not reachable right now: {exc}")
         return
+    boot.empty()
     if dfp.empty or not syms:
         st.warning("The market-pulse table is empty - run the daily pipeline once and refresh.")
         return
@@ -603,83 +619,34 @@ def render(records: list = None) -> None:
         _signed("Day change", "zap", day, 2, "%", "vs previous close"),
         _signed("From 52w high", "target", below_hi, 1, "%", "below the peak",
                 pos_col="warm", neg_col="warm"),
-        _signed("News sentiment 3d", "message", sent, 2, "",
-                (f"{int(ncount)} headlines" if ncount else "")),
         _signed("Analyst upside", "sparkles", (upside * 100) if upside is not None else None,
                 1, "%",
                 (f"target ₹{target:,.0f} · {_RATING_TXT.get(str(rating).lower(), rating)}"
                  if target else ""), mid_col="ink"),
     ])
 
-    # ---------------- charts (left) + the data chatbot up top (right)
-    cc1, cc2 = st.columns([3, 2], gap="medium")
-    with cc1:
-        try:
-            dfc = candles(sym)
-            if dfc.empty:
-                st.caption("No candles ingested for this symbol yet.")
-            else:
-                charts.render_price(dfc, pick["short"])
-        except DataUnavailable as exc:
-            st.caption(f"Price history unavailable: {exc}")
-        try:
-            dfs = sentiment_daily(sym)
-            if dfs.empty:
-                st.caption("No scored news for this symbol yet.")
-            else:
-                charts.render_sentiment(dfs, pick["short"])
-        except DataUnavailable as exc:
-            st.caption(f"Sentiment history unavailable: {exc}")
-    with cc2:
-        _render_chat(dfp, pick, row)
+    # ---------------- price chart (full width now the chat lives on the AI Chat tab)
+    try:
+        dfc = candles(sym)
+        if dfc.empty:
+            st.caption("No candles ingested for this symbol yet.")
+        else:
+            charts.render_price(dfc, pick["short"])
+    except DataUnavailable as exc:
+        st.caption(f"Price history unavailable: {exc}")
 
     # ------------------------------------------------ interactive panels
     try:
-        items = headlines(sym)
+        items = news_for(sym, days=5, limit=10)   # live headlines, fetched now
         if items:
-            panels.render_headlines(items, pick["short"])
+            panels.render_live_headlines(items, pick["short"])
         else:
-            st.caption("No scored news for this symbol yet.")
+            items = headlines(sym)                # ingested fallback if live is down
+            if items:
+                panels.render_headlines(items, pick["short"])
+            else:
+                st.caption("No headlines available right now.")
     except DataUnavailable as exc:
         st.caption(f"Headlines unavailable: {exc}")
-    try:
-        f = fundamentals(sym)
-        if f:
-            panels.render_fundamentals(f, pick["short"])
-        else:
-            st.caption("No fundamentals ingested for this symbol yet.")
-    except DataUnavailable as exc:
-        st.caption(f"Fundamentals unavailable: {exc}")
-
-    # ------------------------------------------------ market pulse table
-    try:
-        def _numcol(v):
-            try:
-                return None if pd.isna(v) else float(v)
-            except (TypeError, ValueError):
-                return None
-        rows = []
-        for _, r in dfp.iterrows():
-            rows.append({"short": r["short"], "sector": r["sector"],
-                         "held": bool(r["short"] in held),
-                         "close": _numcol(r.get("close")),
-                         "day_change_pct": _numcol(r.get("day_change_pct")),
-                         "rel_to_benchmark_pct": _numcol(r.get("rel_to_benchmark_pct")),
-                         "pct_below_52w_high": _numcol(r.get("pct_below_52w_high")),
-                         "trailing_pe": _numcol(r.get("trailing_pe")),
-                         "news_count_3d": _numcol(r.get("news_count_3d")),
-                         "news_sentiment_avg": _numcol(r.get("news_sentiment_avg")),
-                         "analyst_rating": r.get("analyst_rating")})
-        pulse_date = dfp["trade_date"].iloc[0] if "trade_date" in dfp else ""
-        panels.render_pulse(rows, pulse_date, held)
-    except DataUnavailable as exc:
-        st.caption(f"Market pulse unavailable: {exc}")
-
-    # ------------------------------------------------ AI daily brief
-    try:
-        b = brief()
-        if b:
-            with st.expander(f"AI daily market brief · {b['brief_date']}", expanded=False):
-                st.markdown(b["brief_md"])
-    except DataUnavailable as exc:
-        st.caption(f"Daily brief unavailable: {exc}")
+    st.caption("Want comparisons, sentiment history or the full screen verdict? Ask the "
+               "AI Chat tab - it reads this same ingested dataset live.")

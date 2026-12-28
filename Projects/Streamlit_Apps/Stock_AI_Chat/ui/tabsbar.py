@@ -45,7 +45,7 @@ var D = window.parent.document;
 function nat(){ return D.querySelectorAll('[data-testid="stTabs"] [role="tab"]'); }
 var bs = [document.getElementById('tb-chat'), document.getElementById('tb-ana')];
 var ctx = document.getElementById('tb-ctx');
-var ctxs = ['Live · Yahoo Finance', 'Ingested · 17 stocks · daily batch'];
+var ctxs = ['Live + ingested · one smart chat', 'Your wishlist · performance + weekly screen'];
 function setA(i){
   bs.forEach(function(b, j){ if (b) b.classList.toggle('on', i === j); });
   if (ctx && ctxs[i]) ctx.textContent = ctxs[i];
@@ -89,8 +89,8 @@ def render_tabbar():
             '<div class="tb-tt"><b>Stock AI</b><small>portfolio analyst · NSE</small></div></div>'
             '<div class="tb-tabs">'
             '<button id="tb-chat" class="tb-b on">' + _rail_icon("message", 15) + '<span>AI Chat</span></button>'
-            '<button id="tb-ana" class="tb-b">' + _rail_icon("activity", 15) + '<span>Stock Analysis</span></button>'
+            '<button id="tb-ana" class="tb-b">' + _rail_icon("activity", 15) + '<span>Stocks</span></button>'
             '</div>'
-            '<div class="tb-side"><span class="tb-pill" id="tb-ctx">Live · Yahoo Finance</span></div>'
+            '<div class="tb-side"><span class="tb-pill" id="tb-ctx">Live + ingested · one smart chat</span></div>'
             '</div>')
     render(body, height=62, css=_CSS, script=_JS)

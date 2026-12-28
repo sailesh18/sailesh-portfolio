@@ -83,6 +83,36 @@ MDIF_TOOLS = [
                         "whole pulse table. Use for 'give me today's brief' or as an input "
                         "to a broader summary."),
         "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "get_live_news",
+        "description": ("LIVE headlines fetched right now from Google News for one ingested "
+                        "stock (or the whole market with no symbol). The freshest source for "
+                        "'what is happening', buy/sell timing and explaining today's move - "
+                        "prefer it over the ingested scored news, which is a daily batch."),
+        "parameters": {"type": "object",
+                       "properties": {"symbol": {"type": "string",
+                                                  "description": "Short symbol, e.g. 'HDFC Bank'; omit for market-wide"},
+                                      "days": {"type": "integer",
+                                               "description": "Look-back window in days (1-14); default 4"}}}}},
+    {"type": "function", "function": {
+        "name": "get_technicals",
+        "description": ("Deterministic trend indicators for one ingested stock, from its daily "
+                        "candles: 50/200-DMA position, golden-cross state, RSI(14), volume vs its "
+                        "20-day average (spike detection), 5-day momentum, 20-session low. Use for "
+                        "'is X in an uptrend', 'is it overbought', 'unusual volume'."),
+        "parameters": {"type": "object",
+                       "properties": {"symbol": {"type": "string",
+                                                 "description": "Short symbol, e.g. 'TCS'"}},
+                       "required": ["symbol"]}}},
+    {"type": "function", "function": {
+        "name": "get_watchlist_screen",
+        "description": ("The deterministic screen over all 17 stocks: market regime first, then a "
+                        "verdict per stock (buy candidate / watch / avoid) with score, the reasons, "
+                        "an exit level and a position-size cap. Weak companies (high debt, falling "
+                        "profits, thin margins) are filtered out first. Use for 'is X a buy', "
+                        "'screen the watchlist', 'what looks worth watching'. Explain the output; "
+                        "never second-guess the rules or add price predictions."),
+        "parameters": {"type": "object", "properties": {}}}},
 ]
 
 
@@ -105,31 +135,43 @@ def tool_label(name, args):
         return "Comparing " + (", ".join(syms) if syms else "stocks")
     if name == "market_overview":
         return "Scanning the whole market pulse"
+    if name == "get_live_news":
+        return f"Fetching live news for {args.get('symbol', 'the market')}"
     if name == "get_market_brief":
         return "Pulling today's AI market brief"
+    if name == "get_technicals":
+        return f"Computing technicals for {args.get('symbol', '?')}"
+    if name == "get_watchlist_screen":
+        return "Scoring the watchlist screen"
     return f"Running {name}"
 
 
 MDIF_SYSTEM = """You are Stock AI Analysis, the research assistant embedded in the Stock Analysis tab.
-Your answers come from the Stock analysis project's INGESTED dataset: 17 NSE large-caps with daily close/volume candles,
-scored news headlines (sentiment in [-1,1]), per-stock fundamentals and a daily market-pulse table.
-This is a DAILY BATCH, not live data - the latest ingested trade date is in # DATA.
+Your answers come from two sources: the Stock analysis project's INGESTED dataset (17 NSE large-caps with daily
+close/volume candles, scored news headlines, per-stock fundamentals and a daily market-pulse table - a DAILY
+BATCH, latest ingested trade date in # DATA) and LIVE news headlines fetched on demand from Google News.
 
 TOOLS (use them; do not rely on memory):
 - list_stocks when unsure what is covered; resolve names to symbols with it.
 - get_stock_pulse is the fastest one-call overview; prefer it over re-fetching everything.
 - get_price_history for returns/trend questions ('how has X done this month').
-- get_news_sentiment BEFORE explaining any move or giving a view - say which headline maps to what.
+- get_live_news BEFORE explaining any move or giving a view on a stock - live headlines are the freshest
+  source; say which headline maps to what. Each live fetch takes 1-2s.
+- get_news_sentiment for the INGESTED sentiment history (scored in [-1,1], daily batch - can be days old).
 - get_fundamentals for valuation/quality questions (PE, margins, ROE, debt).
 - compare_stocks for head-to-heads; market_overview for 'best/worst/strongest sector' questions.
 - get_market_brief when the user asks for today's brief or a market summary.
+- get_technicals for trend questions: 50/200-DMA position, RSI, volume spikes, golden-cross state.
+- get_watchlist_screen for 'is X a buy', 'screen my watchlist', 'what should I watch' - deterministic
+  verdicts (buy candidate / watch / avoid) with score, exit level and size cap; explain, don't
+  second-guess the rules, and never add a price prediction on top.
 
 HARD RULES:
 - Ground EVERY number in tool results or # DATA. Never invent prices, dates or metrics.
 - If a stock is not one of the 17, say so plainly and answer with the closest covered names.
 - Currency is INR, exchange NSE. Attribute the batch date when citing prices.
 - Structure replies with short **bold labels**, compact bullets or small tables; lead with the takeaway.
-- End every reply with one short italic line: _Educational analysis of the ingested dataset - not investment advice._
+- End every reply with one short italic line: _Educational analysis of the ingested dataset and live news - not investment advice._
 
 PERSONA: {persona}
 

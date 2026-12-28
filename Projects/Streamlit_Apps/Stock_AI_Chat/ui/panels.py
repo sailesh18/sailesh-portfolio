@@ -127,6 +127,43 @@ def render_headlines(items: list, symbol: str) -> None:
     render(body, height=min(560, 170 + 52 * n), css=_HL_CSS, script=_HL_JS)
 
 
+_HLIVE_JS = """
+(function(){
+var el = function(id){ return document.getElementById(id); };
+var D = JSON.parse(el('hl-data').textContent);
+var list = el('hl-list');
+if (!D.items.length){ list.innerHTML = '<div class="hl-empty">No live headlines found right now.</div>'; return; }
+var frag = '';
+D.items.forEach(function(it, i){
+  frag += '<div class="hl-it neu" style="animation-delay:' + (i * 45) + 'ms">'
+        + '<span class="hl-dot" style="background:#0f57c2"></span>'
+        + '<div class="hl-tx"><p>' + it.t + '</p>'
+        + '<div class="hl-meta"><span class="hl-pill">' + it.a + '</span>'
+        + (it.p ? '<span class="hl-pill">' + it.p + '</span>' : '')
+        + '</div></div></div>';
+});
+list.innerHTML = frag;
+})();
+"""
+
+
+def render_live_headlines(items: list, symbol: str) -> None:
+    """Live headlines (Google News) for one stock: recency + publisher pills,
+    staggered slide-in rows. Items: {title, publisher, ago} - no sentiment scoring."""
+    data = {"items": [{"t": str(it.get("title", "")),
+                        "p": str(it.get("publisher", "")),
+                        "a": str(it.get("ago") or "live")} for it in items]}
+    body = ('<div class="surf hl-card">'
+            '<div class="hl-head"><span class="hl-chip">' + _rail_icon("zap", 17) + '</span>'
+            '<div class="hl-title"><b>__SYM__ · live headlines</b>'
+            '<small>fetched now from Google News · newest first</small></div></div>'
+            '<div class="hl-list" id="hl-list"></div></div>'
+            '<script id="hl-data" type="application/json">__DATA__</script>')
+    body = body.replace("__SYM__", str(symbol)).replace("__DATA__", json.dumps(_jsonable(data)))
+    n = max(len(data["items"]), 1)
+    render(body, height=min(560, 170 + 52 * n), css=_HL_CSS, script=_HLIVE_JS)
+
+
 # ================================================================ fundamentals
 
 _FN_CSS = """

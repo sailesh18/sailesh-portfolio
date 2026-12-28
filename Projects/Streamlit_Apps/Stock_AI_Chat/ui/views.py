@@ -105,6 +105,7 @@ _SNAP_CSS = """
 .i-coins{ background:var(--tealbg); -webkit-mask:url("__I2__") center/19px 19px no-repeat; mask:url("__I2__") center/19px 19px no-repeat; }
 .i-trend{ background:var(--warmbg); -webkit-mask:url("__I3__") center/19px 19px no-repeat; mask:url("__I3__") center/19px 19px no-repeat; }
 .i-activity{ background:var(--negbg); -webkit-mask:url("__I4__") center/19px 19px no-repeat; mask:url("__I4__") center/19px 19px no-repeat; }
+.i-cash{ background:var(--inkbg); -webkit-mask:url("__I5__") center/19px 19px no-repeat; mask:url("__I5__") center/19px 19px no-repeat; }
 .stat-label{ font-size:.7rem; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
 .stat-value{ font-size:1.45rem; font-weight:800; letter-spacing:-.02em; margin-top:1px; }
 .stat-value.pos{ color:var(--pos-ink); } .stat-value.neg{ color:var(--neg-ink); }
@@ -133,7 +134,8 @@ _SNAP_CSS = """
 .dpc.pos{ color:var(--pos-ink); background:var(--posbg); }
 .dpc.neg{ color:var(--neg-ink); background:var(--negbg); }
 """.replace("__I1__", mask_url("wallet")).replace("__I2__", mask_url("coins")) \
-    .replace("__I3__", mask_url("trend-up")).replace("__I4__", mask_url("activity"))
+    .replace("__I3__", mask_url("trend-up")).replace("__I4__", mask_url("activity")) \
+    .replace("__I5__", mask_url("banknote"))
 
 
 def _count(value, dec, pre="", suf="", cls="", p=""):
@@ -160,12 +162,14 @@ def _hold_chip(r):
 
 def src_label(source):
     """(badge text, badge class) describing the live-feed source."""
+    if source == "angel":
+        return "Live · Angel One", "on"
     if source == "poll":
-        return "Live · Yahoo polling", "on"
+        return "Live · Yahoo fallback", "on"
     return "Feed idle · no recent tick", "idle"
 
 
-def portfolio_snapshot(records, totals, source="off"):
+def portfolio_snapshot(records, totals, source="off", cash=None):
     if records:
         _lb, _lb_cls = src_label(source)
     else:
@@ -175,7 +179,13 @@ def portfolio_snapshot(records, totals, source="off"):
     day = float(totals.get("day_pnl") or 0.0)
     pnl_cls = "pos" if pnl >= 0 else "neg"
     day_cls = "pos" if day >= 0 else "neg"
-    chips = "".join(_hold_chip(r) for r in records) or '<div class="hchip"><small>no holdings yet — add stocks from the sidebar</small></div>'
+    chips = "".join(_hold_chip(r) for r in records) or '<div class="hchip"><small>no holdings yet</small></div>'
+    cash_html = ""
+    if cash is not None:
+        cash_html = ('<div class="stat"><div class="stat-ico i-cash"></div><div>'
+                     '<div class="stat-label">Cash available</div>'
+                     f'<div class="stat-value">{_count(cash, 0, RUPEE)}</div>'
+                     '<div class="stat-sub mut">available to trade</div></div></div>')
     html = f"""
 <div class="snap surf">
   <div class="live-badge {_lb_cls}" data-p="src">● {_lb}</div>
@@ -194,11 +204,12 @@ def portfolio_snapshot(records, totals, source="off"):
       <div class="stat-label">Today</div>
       <div class="stat-value {day_cls}" data-p="dayv">{_count(abs(day), 0, RUPEE if day >= 0 else "-" + RUPEE, p="day")}</div>
       <div class="stat-sub {day_cls}" data-p="days">vs previous close</div></div></div>
+    {cash_html}
   </div>
   <div class="chips">{chips}</div>
 </div>"""
     rows = math.ceil(max(1, len(records)) / 4)
-    height = 210 + rows * 58
+    height = 210 + rows * 58 + (40 if cash is not None else 0)
     return html, _SNAP_CSS, height
 
 
@@ -270,13 +281,13 @@ def order_ticket(t):
     <div class="tkt-side {scls}">{side}</div>
   </div>
   <div class="tkt-sym">{esc(t.get("symbol"))}<span class="tkt-ex">NSE</span></div>
-  <div class="tkt-sub">Drafted from live data · no broker is connected, nothing can execute</div>
+  <div class="tkt-sub">Drafted from live data · Confirm places a REAL order on Angel One</div>
   <div class="tkt-grid">
     <div class="tkt-cell"><div class="tkt-k">Quantity</div><div class="tkt-v">{qty:,} shares</div></div>
     <div class="tkt-cell"><div class="tkt-k">Order type</div><div class="tkt-v">{type_txt}</div></div>
     <div class="tkt-cell"><div class="tkt-k">Product</div><div class="tkt-v">{prod_txt}</div></div>
     <div class="tkt-cell"><div class="tkt-k">Est. value</div><div class="tkt-v {scls}">{RUPEE}{_inr(est, 0)}</div></div>
   </div>
-  <div class="tkt-wait">Pending your review · execution unavailable</div>
+  <div class="tkt-wait">Pending your review · real money</div>
 </div>"""
     return html, _TICKET_CSS, 205

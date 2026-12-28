@@ -2,4 +2,10 @@ streamlit>=1.37
 pandas
 requests
 databricks-sdk
+pyspark[connect]>=4.0,<5
 python-dateutil
+smartapi-python
+websocket-client
+pyotp
+logzero
+plotly>=5.18

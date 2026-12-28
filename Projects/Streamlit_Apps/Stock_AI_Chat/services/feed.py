@@ -1,44 +1,54 @@
-"""Live Yahoo Finance price poller for Stock AI Chat.
+"""Live price poller for Stock AI Chat.
 
-A single daemon thread REST-polls the Yahoo chart API (services/yahoo.py) for
-every portfolio holding into a process-wide snapshot. Streamlit reruns and
-fragment refreshes only read the shared snapshot - they never block on the
-network. The old SmartAPI WebSocket feed is gone with Angel One; a gentle poll
-every POLL_INTERVAL seconds (with a polite gap between symbols) is plenty for
-a 5-second UI bridge and keeps Yahoo's shared-IP rate limits happy.
+A single daemon thread polls every portfolio holding into a process-wide
+snapshot. Angel One LTP is the primary source (real broker prices); if the
+broker session is unavailable, it falls back to the Yahoo chart API.
+Streamlit reruns and fragment refreshes only read the shared snapshot - they
+never block on the network.
 """
 import threading
 import time
 
 from .yahoo import norm_symbol, quote as _quote
 
-POLL_INTERVAL = 30.0        # seconds between full portfolio polls
-POLITE_GAP = 0.5            # seconds between per-symbol quote calls
-TICK_MAX_AGE = 300.0       # ticks older than this are ignored by merge_live
+POLL_INTERVAL = 6.0         # seconds between full portfolio polls (near-realtime)
+POLITE_GAP = 0.5            # seconds between per-symbol Yahoo quote calls
+TICK_MAX_AGE = 300.0        # ticks older than this are ignored by merge_live
+YAHOO_SKIP_AGE = 12.0       # skip Yahoo for symbols with a tick this fresh
+BROKER_RETRY_AFTER = 600.0  # seconds before re-trying Angel One after a failure
 
 _STATE = {
     "lock": threading.Lock(),
     "thread": None,          # the singleton worker thread
-    "symbols": {},           # yahoo symbol -> display symbol
-    "ticks": {},             # yahoo symbol -> {"ltp": float, "ts": epoch}
-    "source": "off",         # off | poll
+    "pairs": {},             # display symbol -> {"token": str|None, "ysym": str}
+    "ticks": {},             # display symbol -> {"ltp": float, "ts": epoch}
+    "source": "off",         # off | angel | poll
     "last_tick": 0.0,
+    "broker_retry_at": 0.0,  # when to try Angel One again after a failure
 }
 
 
 def ensure_feed(records):
     """Start (or re-target) the singleton poller. Safe to call on every rerun."""
-    symbols = {str(r.get("symbol") or norm_symbol(r.get("tradingsymbol", ""))):
-               str(r.get("tradingsymbol") or "")
-               for r in (records or [])}
-    symbols.pop("", None)
-    if not symbols:
+    pairs = {}
+    for r in (records or []):
+        sym = str(r.get("tradingsymbol") or "")
+        if not sym:
+            continue
+        pairs[sym] = {"token": (str(r.get("symboltoken") or "") or None),
+                      "ysym": str(r.get("symbol") or norm_symbol(sym))}
+    pairs = {k: v for k, v in pairs.items() if v["ysym"] or v["token"]}
+    if not pairs:
         return
     with _STATE["lock"]:
-        _STATE["symbols"] = symbols
+        # union, not replace: the Stocks tab adds wishlist symbols without
+        # dropping the portfolio symbols the header card depends on
+        merged = dict(_STATE["pairs"])
+        merged.update(pairs)
+        _STATE["pairs"] = merged
         thread = _STATE["thread"]
     if thread is None or not thread.is_alive():
-        t = threading.Thread(target=_worker, daemon=True, name="yahoo-live-feed")
+        t = threading.Thread(target=_worker, daemon=True, name="live-feed")
         with _STATE["lock"]:
             _STATE["thread"] = t
         t.start()
@@ -58,8 +68,7 @@ def merge_live(records, totals, snap):
     out = []
     for r in records:
         r = dict(r)
-        tok = str(r.get("symbol") or "")
-        t = ticks.get(tok)
+        t = ticks.get(str(r.get("tradingsymbol") or ""))
         if t and t.get("ltp") and now - float(t.get("ts") or 0) < TICK_MAX_AGE:
             ltp = float(t["ltp"])
             qty = float(r.get("quantity") or 0)
@@ -89,22 +98,52 @@ def _worker():
     """Own the poller for the life of the app process."""
     while True:
         with _STATE["lock"]:
-            symbols = dict(_STATE["symbols"])
-        if symbols:
+            pairs = dict(_STATE["pairs"])
+        if pairs:
             landed = False
-            for ysym in symbols:
+            # 1) Angel One first: real broker LTPs for holdings with tokens.
+            with _STATE["lock"]:
+                try_broker = time.time() >= _STATE["broker_retry_at"]
+            if try_broker:
+                token_pairs = [(s, v["token"]) for s, v in pairs.items() if v["token"]]
+                if token_pairs:
+                    try:
+                        from .broker import get_broker
+                        ltps = get_broker().quotes_many(token_pairs)
+                        if ltps:
+                            now = time.time()
+                            with _STATE["lock"]:
+                                for s, ltp in ltps.items():
+                                    _STATE["ticks"][s] = {"ltp": ltp, "ts": now}
+                            landed = True
+                            with _STATE["lock"]:
+                                _STATE["source"] = "angel"
+                                _STATE["last_tick"] = time.time()
+                    except Exception:  # noqa: BLE001 - broker down: cool off, Yahoo takes over
+                        with _STATE["lock"]:
+                            _STATE["broker_retry_at"] = time.time() + BROKER_RETRY_AFTER
+            # 2) Yahoo fallback for everything (keeps non-token symbols alive too).
+            for sym, v in pairs.items():
+                ysym = v["ysym"]
+                if not ysym:
+                    continue
+                with _STATE["lock"]:
+                    _t = _STATE["ticks"].get(sym)
+                if _t and time.time() - float(_t.get("ts") or 0) < YAHOO_SKIP_AGE:
+                    continue    # fresh broker/Yahoo tick already on file
                 try:
                     q = _quote(ysym) or {}
                     ltp = float(q.get("ltp") or 0)
                     if ltp > 0:
                         with _STATE["lock"]:
-                            _STATE["ticks"][ysym] = {"ltp": ltp, "ts": time.time()}
+                            _STATE["ticks"][sym] = {"ltp": ltp, "ts": time.time()}
                         landed = True
                 except Exception:  # noqa: BLE001 - one symbol failing must not stop the rest
                     pass
                 time.sleep(POLITE_GAP)      # stay under Yahoo's rate limits
             if landed:
                 with _STATE["lock"]:
-                    _STATE["source"] = "poll"
+                    if _STATE["source"] != "angel":
+                        _STATE["source"] = "poll"
                     _STATE["last_tick"] = time.time()
         time.sleep(POLL_INTERVAL)

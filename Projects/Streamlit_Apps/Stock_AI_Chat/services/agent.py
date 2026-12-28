@@ -55,12 +55,13 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "draft_order",
         "description": ("Draft a BUY/SELL order ticket for the user to review. This NEVER places "
-                        "the order - it only shows a confirmation card in the chat, and no broker "
-                        "is connected, so even a confirmed ticket cannot execute. Use it whenever "
-                        "the user asks you to buy or sell a stock, or accepts a pick you "
-                        "suggested: pull the live quote first, then draft with a sensible "
-                        "quantity (typically 1-5% of portfolio value unless the user specifies) "
-                        "and price (LIMIT near the LTP, or MARKET)."),
+                        "the order itself - it shows a confirmation card, and only the user's "
+                        "Confirm click sends a REAL order to their connected Angel One account "
+                        "(it can fill for real money, so draft carefully). Use it whenever the "
+                        "user asks you to buy or sell a stock, or accepts a pick you suggested: "
+                        "pull the live quote first, then draft with a sensible quantity "
+                        "(typically 1-5% of portfolio value unless the user specifies) and price "
+                        "(LIMIT near the LTP, or MARKET)."),
         "parameters": {"type": "object",
                        "properties": {
                            "side": {"type": "string", "enum": ["BUY", "SELL"]},

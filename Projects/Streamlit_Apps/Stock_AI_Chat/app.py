@@ -1,10 +1,11 @@
-"""Stock AI Chat - a live-data LLM analyst over your Yahoo Finance portfolio.
+"""Stock AI Chat - a live-data LLM analyst over your real Angel One portfolio.
 
 Flow only: plumbing -> data -> sidebar widgets -> canvas (render iframes + chat).
-All visuals live in ui/ (rendered iframes + restyled native widgets); all market data
-in services/yahoo.py; all LLM access in services/llm.py.
+All visuals live in ui/ (rendered iframes + restyled native widgets); market data in
+services/broker.py (Angel One, Yahoo as fallback); all LLM access in services/llm.py.
 """
 import datetime as dt
+import html as _html
 import json
 import re
 import zoneinfo
@@ -12,30 +13,30 @@ from contextlib import contextmanager
 
 import streamlit as st
 
+from services import broker as broker_svc
 from services import feed
 from services import news
 from services import yahoo as market
-from services.agent import run_agent, tool_label
+from services.agent import TOOLS, run_agent, tool_label
 from services.yahoo import DataUnavailable
 from services.llm import CHAT_MODELS, ChatClient, build_messages
 from ui import views
-from ui import analysis
+from ui import wishlist
 from ui import tabsbar
 from ui.theme import (inject_global_css, inject_parent_fx, inject_sidebar_state,
-                      render, render_bridge)
+                      render, render_bridge, _rail_icon)
 from ui.icons import bg_url
 
 st.set_page_config(page_title="Stock AI - Portfolio Analyst", page_icon=bg_url("trend-up", "#0f57c2"), layout="wide", initial_sidebar_state="expanded")
 
 WELCOME = (
-    "**Hi, I'm your portfolio analyst.** I pull **live quotes, daily candles and the "
-    "latest headlines** from Yahoo Finance and Google News, and read **your portfolio** "
-    "(built from the sidebar picker) before "
-    "answering, so every number is real.\n\n"
-    "Try: *\"What should I buy today?\"* · *\"How is my portfolio doing?\"* · "
-    "*\"Deep dive on ONGC\"* · *\"Is ITC overbought?\"* · "
-    "*\"Draft an order: buy 5 ONGC under ₹240\"* — I draft the ticket, "
-    "**you** confirm before anything executes."
+    "**Hi, I'm your portfolio analyst.** I read **live quotes, daily candles and the "
+    "latest headlines** straight from your **real Angel One account** (holdings and cash "
+    "included), with Yahoo Finance as fallback - everything is live, nothing is batched.\n\n"
+    "Try: *\"What should I buy today?\"* · *\"Why has LALITHAA fallen?\"* · "
+    "*\"Deep dive on ONGC\"* · *\"Is ITC overbought?\"* · *\"Which holding should I trim?\"* · "
+    "*\"Draft an order: buy 5 ONGC under \u20b9240\"* - Confirm the ticket and it places a "
+    "**real order** through Angel One."
 )
 
 DEFAULTS = {
@@ -56,6 +57,8 @@ MODEL_LABELS = [m["label"] for m in CHAT_MODELS.values()]
 if st.session_state.get("model") not in MODEL_LABELS:
     st.session_state["model"] = DEFAULTS["model"]
 
+QUICK_CHAT = None  # filled in after QUICK: the 4 prompts shown as chips above the chat input
+
 QUICK = [
     {"label": ":material/lightbulb:  What should I buy?",
      "prompt": "Suggest stocks worth buying now: shortlist 3 NSE candidates (my holdings or the wider market), "
@@ -72,11 +75,17 @@ QUICK = [
     {"label": ":material/newspaper:  What's moving my stocks?",
      "prompt": "Check the latest news for each of my holdings and the overall Indian market, "
                 "then tell me what is driving each stock right now."},
+    {"label": ":material/checklist:  Review my holdings",
+     "prompt": "Run a live review of each of my holdings with your tools - quote, history and "
+               "fresh news for every one - then tell me which to keep, which to trim, and the "
+               "single best add-on candidate today, with a clear verdict on each."},
     {"label": ":material/receipt_long:  Draft a buy order",
      "prompt": "I want to act on your analysis: pick the single best stock to buy today from my "
                "holdings or the wider NSE market, size it sensibly (1-5% of my current portfolio "
                "value), and draft the order ticket for my confirmation."},
 ]
+
+QUICK_CHAT = QUICK[:4]
 
 STOPWORDS = {
     "PORTFOLIO", "MY", "STOCKS", "STOCK", "ALL", "THE", "A", "AN", "IS", "WHAT", "HOW", "WHY",
@@ -105,13 +114,44 @@ def market_open():
 
 @st.cache_data(ttl=300, show_spinner=False)
 def load_holdings():
-    return market.holdings()
+    """Real holdings from Angel One; the saved Yahoo list as fallback."""
+    try:
+        rows, totals = broker_svc.get_broker().holdings()
+        for r in rows:
+            raw = str(r.get("tradingsymbol") or "")
+            r["asym"] = raw
+            r["symboltoken"] = str(r.get("symboltoken") or "")
+            r["tradingsymbol"] = raw.replace("-EQ", "").replace("-BE", "").replace("-SM", "")
+        return rows, totals, "angel"
+    except Exception as exc:  # noqa: BLE001 - broker unreachable, fall back
+        print(f"[portfolio] Angel One unavailable, Yahoo fallback: "
+              f"{exc.__class__.__name__}: {str(exc)[:160]}")
+        rows, totals = market.holdings()
+        for r in rows:
+            r.setdefault("asym", str(r.get("symbol") or ""))
+            r.setdefault("symboltoken", "")
+        return rows, totals, "yahoo"
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_funds():
+    """Cash available to trade (the Angel One purse); None when the broker is down."""
+    try:
+        return float(broker_svc.get_broker().funds().get("available_cash") or 0.0)
+    except Exception:  # noqa: BLE001 - purse read is best-effort
+        return None
 
 
 @st.cache_data(ttl=600, show_spinner=False)
 def load_symbol_context(symbol, months, detailed, held_qty, held_avg, name=None):
-    blocks = [market.context_for(symbol, months=months, detailed=detailed,
-                                 held_qty=held_qty, held_avg=held_avg)]
+    pair = _broker_pair(symbol)
+    if pair:
+        blocks = [broker_svc.get_broker().context_for(
+            pair[0], pair[1], months=months, detailed=detailed,
+            held_qty=held_qty, held_avg=held_avg)]
+    else:
+        blocks = [market.context_for(symbol, months=months, detailed=detailed,
+                                     held_qty=held_qty, held_avg=held_avg)]
     # Recent headlines (best-effort): news often explains what the numbers show.
     try:
         head = news.digest(symbol, name=name)
@@ -136,7 +176,7 @@ def _resolve_symbol(raw):
         base = base[:-3]
     for r in records:
         if r["tradingsymbol"].upper() in (q, base):
-            return r["symbol"]
+            return r.get("symbol") or market.norm_symbol(r["tradingsymbol"])
     hit = resolve_symbol_cached(base)
     if hit:
         return market.norm_symbol(hit["symbol"])
@@ -145,6 +185,32 @@ def _resolve_symbol(raw):
 
 def _held(sym):
     return next((r for r in records if r["tradingsymbol"] == sym), None)
+
+
+def _broker_pair(sym):
+    """(angel_symbol, token) for a display symbol, or None if unresolvable."""
+    held = _held(sym)
+    if held and held.get("symboltoken"):
+        return held.get("asym") or held["tradingsymbol"], str(held["symboltoken"])
+    try:
+        return broker_svc.get_broker().resolve_token(sym)
+    except Exception:  # noqa: BLE001 - broker down or unknown scrip
+        return None
+
+
+def _quote_any(sym):
+    """Live quote: Angel One first, Yahoo fallback."""
+    pair = _broker_pair(sym)
+    if pair:
+        try:
+            q = broker_svc.get_broker().quote(pair[0], pair[1]) or {}
+            if q.get("ltp"):
+                return {"ltp": float(q.get("ltp") or 0), "open": float(q.get("open") or 0),
+                        "high": float(q.get("high") or 0), "low": float(q.get("low") or 0),
+                        "prev_close": float(q.get("close") or 0)}
+        except Exception:  # noqa: BLE001
+            pass
+    return market.quote(_resolve_symbol(sym))
 
 
 def run_tool(name, args):
@@ -157,7 +223,7 @@ def run_tool(name, args):
     if name == "get_quote":
         ysym = _resolve_symbol(args.get("symbol", ""))
         sym = market.display_symbol(ysym)
-        q = market.quote(ysym)
+        q = _quote_any(sym)
         held = _held(sym)
         pos = (f" | your position: {int(float(held['quantity']))} sh @ avg {float(held['averageprice']):.2f}"
                if held else " | not in your portfolio")
@@ -168,6 +234,22 @@ def run_tool(name, args):
         ysym = _resolve_symbol(args.get("symbol", ""))
         sym = market.display_symbol(ysym)
         months = max(3, min(12, int(args.get("months") or st.session_state["months"])))
+        pair = _broker_pair(sym)
+        if pair:
+            try:
+                b = broker_svc.get_broker()
+                df = b.candles(pair[0], pair[1], days=months * 30 + 40)
+                if not df.empty:
+                    t = b.technicals(df, months)
+                    lines = [f"{sym} | window {months}m (INR, NSE, live broker data):",
+                             ", ".join(f"{k}: {v}" for k, v in t.items())]
+                    held = _held(sym)
+                    if held:
+                        lines.append(f"your position: {int(float(held['quantity']))} sh @ avg "
+                                     f"{float(held['averageprice']):,.2f}, P&L {float(held['pnl']):,.0f}")
+                    return "\n".join(lines)
+            except Exception:  # noqa: BLE001 - fall through to Yahoo
+                pass
         df = market.candles(ysym, days=months * 30 + 40)
         if df.empty:
             return f"No candle data for {sym}."
@@ -208,7 +290,7 @@ def run_tool(name, args):
             raise ValueError("quantity must be a positive number of shares")
         otype = "LIMIT" if str(args.get("order_type") or "").upper() == "LIMIT" else "MARKET"
         product = "INTRADAY" if str(args.get("product") or "").upper() == "INTRADAY" else "DELIVERY"
-        q = market.quote(ysym)
+        q = _quote_any(sym)
         ltp = float(q.get("ltp") or 0.0)
         price = float(args.get("price") or 0.0)
         if otype == "LIMIT" and price <= 0:
@@ -221,21 +303,28 @@ def run_tool(name, args):
                                  "can be drafted for it")
             qty = min(qty, held_qty)   # a CNC sell can never exceed the held quantity
         # Store the ticket for the UI confirmation gate. NOTHING is placed here -
-        # no broker is connected, so Confirm cannot execute anything either.
+        # only the user's Confirm click on the card sends it to Angel One.
+        pair = _broker_pair(sym)
         st.session_state["order_ticket"] = {
             "side": side, "symbol": sym, "quantity": qty,
             "order_type": otype, "price": round(price, 2), "product": product,
             "ltp": ltp, "status": "awaiting",
+            "asym": pair[0] if pair else "", "token": pair[1] if pair else "",
         }
         st.session_state["order_ack"] = False   # fresh ticket, fresh review
         return json.dumps({
             "drafted": True, "symbol": sym, "side": side, "quantity": qty,
             "order_type": otype, "price": round(price, 2), "product": product, "ltp": ltp,
-            "note": ("Ticket card created for the user. No broker is connected, so the "
-                     "order can NEVER be executed - say it awaits their confirmation "
-                     "on the card."),
+            "note": ("Ticket card created for the user. NOTHING is placed until they hit "
+                     "Confirm on the card - then it goes to Angel One as a REAL order."),
         })
     raise ValueError(f"Unknown tool '{name}'.")
+
+
+# --- the unified agent: LIVE market tools only (chat never touches any ingested dataset)
+ALL_TOOLS = TOOLS
+_run_tool = run_tool
+_tool_label = tool_label
 
 
 def detect_symbol(prompt, records):
@@ -364,6 +453,10 @@ def _live_payload(snap, lr, lt):
                               "c": "pnl " + ("pos" if p >= 0 else "neg")}
         out[f"dpc|{sym}"] = {"t": ("+" if d >= 0 else "") + views._inr(d, 2) + "%",
                              "c": "dpc " + ("pos" if d >= 0 else "neg")}
+    for sym, tk in ((snap or {}).get("ticks") or {}).items():
+        v = float(tk.get("ltp") or 0.0)
+        if v > 0 and sym:
+            out[f"tprice|{sym}"] = {"t": R + views._inr(v, 2)}
     if src == "poll":
         mkt_txt = "NSE · Live"
     else:
@@ -374,7 +467,7 @@ def _live_payload(snap, lr, lt):
     return out
 
 
-@st.fragment(run_every=5)
+@st.fragment(run_every=3)
 def live_bridge():
     """Every 5s: patch streamed LTPs into the already-rendered iframes (zero-height)."""
     if not data_ok:
@@ -396,14 +489,15 @@ records, totals = [], {"invested": 0.0, "current": 0.0, "pnl": 0.0, "pnl_pct": 0
                          "day_pnl": 0.0, "n": 0}
 data_ok = True
 data_err = ""
+port_src = "yahoo"
 try:
-    records, totals = load_holdings()
+    records, totals, port_src = load_holdings()
 except DataUnavailable as exc:
     data_ok, data_err = False, str(exc)
 except Exception as exc:  # noqa: BLE001
     data_ok, data_err = False, f"Unexpected error while loading the portfolio: {exc}"
 
-# live price poller for every holding (Yahoo chart API, REST)
+# live price poller for every holding (Angel One LTP, Yahoo fallback)
 _snap = {"source": "off", "ticks": {}, "last_tick": 0.0}
 if data_ok and records:
     try:
@@ -413,8 +507,14 @@ if data_ok and records:
     except Exception:  # noqa: BLE001 - the feed must never break the page
         pass
 
+# the purse: cash available to trade (Angel One only; None hides the card)
+cash = load_funds() if (data_ok and port_src == "angel") else None
+
 # ----------------------------------------------------------------- sidebar
 with st.sidebar:
+    st.markdown('<div class="sb-brand"><span class="sb-logo">' + _rail_icon("trend-up", 20) +
+                '</span><div><b>Stock AI</b><small>live portfolio analyst</small></div></div>',
+                unsafe_allow_html=True)
     st.markdown('<div class="sb-label">Analyst</div>', unsafe_allow_html=True)
     with group("analyst", "Model & style"):
         st.selectbox("Model", options=MODEL_LABELS, key="model")
@@ -422,62 +522,6 @@ with st.sidebar:
                       placeholder="system.ai.gpt-oss-20b or workspace.default.my-model")
         st.radio("Persona", options=("Research analyst", "Balanced coach", "Explainer"), key="persona")
         st.radio("Reply length", options=("Concise", "Detailed"), key="length")
-
-    st.markdown('<div class="sb-label">My portfolio</div>', unsafe_allow_html=True)
-    with group("portfolio", "Track stocks"):
-        st.text_input("Search any NSE stock", key="pick_query",
-                      placeholder="e.g. HDFC Bank, TCS, Reliance")
-        if st.button("Search stocks", key="pick_search", use_container_width=True):
-            q = str(st.session_state.get("pick_query") or "").strip()
-            try:
-                st.session_state["pick_hits"] = market.search(q) if q else []
-            except Exception:  # noqa: BLE001 - search must never break the page
-                st.session_state["pick_hits"] = []
-        hits = st.session_state.get("pick_hits") or []
-        if hits:
-            labels = {f"{h['symbol']} — {h['name']}": h for h in hits}
-            st.selectbox("Match", options=list(labels), key="pick_sel")
-            st.number_input("Quantity (shares)", min_value=1, step=1, key="pick_qty")
-            st.number_input("Cost per share (₹)", min_value=0.0, step=0.5,
-                            format="%.2f", key="pick_cost")
-            if st.button("Add to portfolio", key="pick_add", type="primary",
-                         use_container_width=True):
-                h = labels[st.session_state["pick_sel"]]
-                try:
-                    market.add_holding(h["symbol"], name=h["name"],
-                                       qty=int(st.session_state["pick_qty"]),
-                                       cost=float(st.session_state["pick_cost"]))
-                    st.cache_data.clear()
-                    st.session_state["last_refresh"] = dt.datetime.now(
-                        zoneinfo.ZoneInfo("Asia/Kolkata")).strftime("%H:%M:%S IST")
-                    st.rerun()
-                except Exception as exc:  # noqa: BLE001
-                    st.error(f"Could not add: {exc}")
-        for r in records:
-            sym = r["tradingsymbol"]
-            with st.expander(f"{sym} · {int(float(r['quantity']))} sh @ "
-                             f"₹{float(r['averageprice']):,.2f}"):
-                st.number_input("Quantity", min_value=1.0,
-                                value=float(r["quantity"]), step=1.0, key=f"ed_qty_{sym}")
-                st.number_input("Cost per share (₹)", min_value=0.0,
-                                value=round(float(r["averageprice"]), 2), step=0.5,
-                                format="%.2f", key=f"ed_cost_{sym}")
-                ed = st.columns(2)
-                if ed[0].button("Save", key=f"ed_save_{sym}", use_container_width=True):
-                    try:
-                        market.update_holding(sym, st.session_state[f"ed_qty_{sym}"],
-                                              st.session_state[f"ed_cost_{sym}"])
-                        st.cache_data.clear()
-                        st.rerun()
-                    except Exception as exc:  # noqa: BLE001
-                        st.error(f"Could not update {sym}: {exc}")
-                if ed[1].button("Remove", key=f"ed_rm_{sym}", use_container_width=True):
-                    try:
-                        market.remove_holding(sym)
-                        st.cache_data.clear()
-                        st.rerun()
-                    except Exception as exc:  # noqa: BLE001
-                        st.error(f"Could not remove {sym}: {exc}")
 
     st.markdown('<div class="sb-label">Live data</div>', unsafe_allow_html=True)
     with group("data", "Data context"):
@@ -494,9 +538,9 @@ with st.sidebar:
     with st.container(key="sb_footer"):
         with st.container(key="sb_refresh"):
             if st.button("Refresh live data", use_container_width=True):
-                with st.spinner("Refreshing live prices from Yahoo Finance…"):
+                with st.spinner("Refreshing live prices from Angel One…"):
                     st.cache_data.clear()
-                    load_holdings()   # force a fresh Yahoo fetch right now
+                    load_holdings()   # force a fresh broker fetch right now
                 st.session_state["last_refresh"] = dt.datetime.now(
                     zoneinfo.ZoneInfo("Asia/Kolkata")).strftime("%H:%M:%S IST")
                 st.rerun()
@@ -506,7 +550,6 @@ with st.sidebar:
 
     pill_model = "custom service" if st.session_state["custom_model"].strip() else st.session_state["model"]
     inject_sidebar_state({
-        "portfolio": f"{len(records)} tracked",
         "analyst": f"{st.session_state['persona'].split()[0]} · {st.session_state['length']}",
         "data": f"{'portfolio+' if st.session_state['holdings_ctx'] else 'stock only'} · {st.session_state['months']}m",
         "prompts": f"{len(QUICK)} ready",
@@ -515,7 +558,44 @@ with st.sidebar:
 # ----------------------------------------------------------------- canvas
 model_label = st.session_state["custom_model"].strip() or st.session_state["model"]
 tabsbar.render_tabbar()
-tab_chat, tab_analysis = st.tabs(["AI Chat", "Stock Analysis"])
+_V_CLS = {"buy now": "vbuy", "buy": "vbuy", "hold": "vhold", "trim": "vhold",
+          "wait": "vwait", "avoid": "vavoid", "sell": "vavoid"}
+
+
+def format_reply(text):
+    """Make model answers scannable: color the verdict, tint the Why/Entry/
+    Risk/Exit lead-ins. The model's own HTML is neutralised by escaping first,
+    so the only tags in the output are the spans we inject."""
+    t = _html.escape(text or "")
+
+    def _verdict(m):
+        cls = _V_CLS.get(m.group(2).lower())
+        if not cls:
+            return m.group(0)
+        return m.group(1) + '<span class="vbadge ' + cls + '">' + m.group(2) + "</span>"
+    t = re.sub(r"(Verdict\s*[-\u2013\u2014:]?\s*)\b(Buy now|Buy|Hold|Trim|Avoid|Sell|Wait)\b",
+               _verdict, t, count=1, flags=re.I)
+
+    def _label(m):
+        lead = m.group(1)
+        low = lead.lower()
+        if "risk" in low:
+            cls = "mlbl-risk"
+        elif "exit" in low or "stop" in low:
+            cls = "mlbl-exit"
+        elif "entry" in low:
+            cls = "mlbl-entry"
+        else:
+            cls = "mlbl-why"
+        return '<span class="mlbl ' + cls + '">' + lead + ":</span>"
+    t = re.sub(r"\*\*((?:Why|Entry|Exit/stop level|Exit|Main risk|Risk)[^*\n:]{0,32}):\*\*", _label, t)
+    return t
+
+
+# top-level so Streamlit pins it to the viewport bottom (in-tab chat_input renders inline)
+prompt = st.chat_input("Ask about any NSE stock or your portfolio…")
+
+tab_chat, tab_stocks = st.tabs(["AI Chat", "Stocks"])
 
 with tab_chat:
     html, css = views.topbar(model_label=model_label, connected=data_ok, market_open=mkt,
@@ -524,7 +604,8 @@ with tab_chat:
 
     if data_ok:
         html, css, height = views.portfolio_snapshot(records, totals,
-                                                     source=_snap.get("source", "off"))
+                                                     source=_snap.get("source", "off"),
+                                                     cash=cash)
         render(html, height=height, css=css, script=_MARK_SNAP)
         live_bridge()
     else:
@@ -534,14 +615,17 @@ with tab_chat:
     # ----------------------------------------------------------------- chat
     for msg in st.session_state["messages"]:
         with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
+            if msg["role"] == "assistant":
+                st.markdown(format_reply(msg["content"]), unsafe_allow_html=True)
+            else:
+                st.markdown(msg["content"])
 
 
     _gate_rendered = False   # reset on every script run; the gate renders at most once
 
     def _render_order_gate(only_if_new=False):
-        """The drafted-order confirmation card. No broker is connected, so nothing
-        can ever execute - Confirm fails honestly instead of placing anything.
+        """The drafted-order confirmation card. Confirm places a REAL order on
+        Angel One through the user's account - money moves when it fills.
 
         Renders at most once per script run: rendering it twice (an older ticket
         still awaiting plus a new draft in the same run) would reuse the
@@ -558,34 +642,60 @@ with tab_chat:
         if ticket.get("error"):
             st.error(f"Order NOT placed: {ticket['error']}")
         st.markdown('<div style="font-size:.78rem;color:var(--muted);font-weight:600;'
-                    'padding:1px 4px 8px;"><b style="color:var(--text)">No broker connected.</b> '
-                    'This app no longer links to a trading account, so a confirmed ticket '
-                    'cannot be sent anywhere. Cancel discards it.</div>', unsafe_allow_html=True)
-        ack = st.checkbox("I reviewed this ticket — I understand execution is unavailable",
+                    'padding:1px 4px 8px;"><b style="color:var(--text)">Real order.</b> '
+                    'Confirm sends this to Angel One through your account - it can fill '
+                    'for real money. Cancel discards it.</div>', unsafe_allow_html=True)
+        ack = st.checkbox("I reviewed this ticket - Confirm places a REAL order",
                           key="order_ack")
         gate = st.columns(2)
         confirmed = gate[0].button(
             f"Confirm · {ticket['side']} {int(ticket['quantity'])} {ticket['symbol']}",
             disabled=not ack, type="primary", use_container_width=True)
-        cancelled = gate[1].button("Cancel ticket", use_container_width=True)
-        if confirmed:
-            st.session_state["order_ticket"]["error"] = (
-                "Order execution is unavailable - this app has no broker connection "
-                "(Angel One was disconnected). The ticket remains a draft only.")
-            st.rerun()
-        if cancelled:
+        def _cancel_ticket():
+            # runs as a callback BEFORE widgets instantiate on the next run, so
+            # resetting the order_ack checkbox key here is legal (post-instantiation
+            # writes raise StreamlitWidgetAlreadyInstantiatedError)
             st.session_state["messages"].append({
                 "role": "assistant",
-                "content": (f"Order ticket cancelled — {ticket['side']} "
+                "content": (f"Order ticket cancelled - {ticket['side']} "
                             f"{int(ticket['quantity'])} {ticket['symbol']}. Nothing was placed.")})
             st.session_state["order_ticket"] = None
             st.session_state["order_ack"] = False
+        cancelled = gate[1].button("Cancel ticket", on_click=_cancel_ticket,
+                                   use_container_width=True)
+        if confirmed:
+            try:
+                with st.spinner("Placing the order on Angel One…"):
+                    oid = broker_svc.get_broker().place_order(
+                        ticket["side"], ticket.get("asym") or ticket["symbol"],
+                        ticket.get("token") or "", int(ticket["quantity"]),
+                        order_type=ticket["order_type"], price=float(ticket["price"] or 0),
+                        product=ticket["product"])
+                st.session_state["order_ticket"] = {**ticket, "status": "placed",
+                                                    "order_id": oid}
+                st.session_state["messages"].append({
+                    "role": "assistant",
+                    "content": (f"Order placed on Angel One - {ticket['side']} "
+                                f"{int(ticket['quantity'])} {ticket['symbol']} "
+                                f"({ticket['order_type']}), order id {oid}.")})
+                st.cache_data.clear()   # holdings change after a fill
+            except broker_svc.BrokerUnavailable as exc:
+                st.session_state["order_ticket"]["error"] = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                st.session_state["order_ticket"]["error"] = f"unexpected: {exc}"
             st.rerun()
         _gate_rendered = True
 
     _render_order_gate()
 
-    prompt = st.chat_input("Ask about any NSE stock or your portfolio…")
+    with st.container(key="chipbar"):
+        chiprow = st.columns(len(QUICK_CHAT), gap="small")
+        for _c, _q in zip(chiprow, QUICK_CHAT):
+            if _c.button(_q["label"], key="chip_" + _q["label"].split("/")[1].split(":")[0],
+                         use_container_width=True):
+                st.session_state["pending"] = _q["prompt"]
+                st.rerun()
+
     if not prompt:
         prompt = st.session_state.pop("pending", None)
     else:
@@ -596,7 +706,7 @@ with tab_chat:
         with st.chat_message("user"):
             st.markdown(prompt)
 
-        with st.spinner("Reading live data from Yahoo Finance…"):
+        with st.spinner("Reading live data from your broker…"):
             lr, lt = ((records, totals) if not data_ok else
                       feed.merge_live(records, totals, feed.live_snapshot()))
             context_md = build_context(prompt, lr, lt)
@@ -610,17 +720,17 @@ with tab_chat:
             reply = None
             with st.status("Thinking through live data…", expanded=True) as status:
                 def _on_start(name, args):
-                    st.write(f"{tool_label(name, args)}…")
+                    st.write(f"{_tool_label(name, args)}…")
 
                 def _on_done(name, args, result):
                     brief = " ".join(str(result).split())[:120]
-                    st.write(f"{tool_label(name, args)} → {brief}…")
+                    st.write(f"{_tool_label(name, args)} → {brief}…")
 
                 try:
-                    text, msgs = run_agent(client, messages, run_tool,
+                    text, msgs = run_agent(client, messages, _run_tool,
                                            on_tool_start=_on_start, on_tool_done=_on_done,
                                            max_tokens=max_tokens, temperature=0.35,
-                                           reasoning=reasoning)
+                                           reasoning=reasoning, tools=ALL_TOOLS)
                 except Exception as exc:  # noqa: BLE001
                     text, msgs = llm_error(exc), messages
                 n_tools = sum(1 for m in msgs if m.get("role") == "tool")
@@ -630,11 +740,12 @@ with tab_chat:
 
             if text is not None:
                 reply = text
-                st.markdown(reply)
+                st.markdown(format_reply(reply), unsafe_allow_html=True)
             else:
                 # Tool-round cap hit: force one final streamed answer without tools.
                 think = st.empty()
-                think.markdown("_Working out the answer…_")
+                think.markdown('<div class="mkt-typing"><span></span><span></span>'
+                               '<span></span></div>', unsafe_allow_html=True)
 
                 # Belt and braces: drop any streamed chunk that is leaked tool syntax.
                 _TOOL_SYNTAX = ("<tool_call", "</tool_call", "<function=", "</function>",
@@ -651,18 +762,24 @@ with tab_chat:
                             started = True
                         yield chunk
 
+                _ph = st.empty()
                 try:
-                    reply = st.write_stream(_final())
+                    _buf = ""
+                    for _chunk in _final():
+                        _buf += _chunk
+                        _ph.markdown(_buf + " \u258c")
+                    reply = _buf
                 except Exception as exc:  # noqa: BLE001
-                    think.empty()
                     reply = llm_error(exc)
-                    st.markdown(reply)
-        st.session_state["messages"].append(
-            {"role": "assistant", "content": reply or "_(no response from the model)_"})
+                _ph.markdown(format_reply(reply), unsafe_allow_html=True)
+        if not reply:
+            reply = ("I could not finish that answer just now - the model stopped early. "
+                     "Please ask again, or narrow the question (one stock at a time works best).")
+        st.session_state["messages"].append({"role": "assistant", "content": reply})
         # A ticket drafted in THIS run shows immediately: the pre-chat-input call
         # above ran before the draft existed. only_if_new guards the reverse case
         # (an older ticket still awaiting) so the gate never renders twice per run.
         _render_order_gate(only_if_new=True)
 
-with tab_analysis:
-    analysis.render(records)
+with tab_stocks:
+    wishlist.render(records, totals)

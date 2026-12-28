@@ -5,15 +5,19 @@ REST with the app's own service principal. Market-data helpers return plain pand
 structures ready for prompt building and view rendering.
 """
 import datetime as dt
+import threading
 import time
 
 import pandas as pd
 import pyotp
+import re
 import requests
 from SmartApi import SmartConnect
 from databricks.sdk import WorkspaceClient
 
-SCHEMA = "workspace.angel_one"
+UC_SCHEMA = "workspace.angel_one_app"   # app-SP-owned copies of workspace.angel_one
+# (this metastore has UC Secrets privileges disabled - only the secret OWNER can read
+#  a value, so the app SP must own its own copies. Originals stay in workspace.angel_one.)
 KEYS = ("api_key", "client_id", "pin", "top_secret")
 EXCHANGE = "NSE"
 
@@ -23,16 +27,23 @@ class BrokerUnavailable(RuntimeError):
 
 
 def _uc_secret(name):
-    """Read one Unity Catalog secret value (needs READ SECRET on the app SP)."""
+    """Read one Angel One credential from the UC schema secrets (workspace.angel_one)
+    over REST, as the app's own service principal. No legacy scope involved."""
     w = WorkspaceClient()
-    url = f"{w.config.host.rstrip('/')}/api/2.1/unity-catalog/secrets/{SCHEMA}.{name}"
-    resp = requests.get(url, params={"include_value": "true"},
-                         headers={**w.config.authenticate()}, timeout=30)
-    if resp.status_code != 200:
+    try:
+        r = requests.get(
+            f"{str(w.config.host)}/api/2.1/unity-catalog/secrets/{UC_SCHEMA}.{name}",
+            params={"include_value": "true"},
+            headers=w.config.authenticate(), timeout=15)
+        if not r.ok:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+        value = (r.json() or {}).get("effective_value")
+        if value is None:
+            raise RuntimeError("response had no effective_value")
+    except Exception as exc:  # noqa: BLE001 - clear error, never leak the value
         raise BrokerUnavailable(
-            f"Could not read secret '{name}' (HTTP {resp.status_code}). Make sure the "
-            "app's service principal has READ SECRET on the workspace.angel_one secrets.")
-    value = resp.json().get("effective_value")
+            f"Could not read secret '{name}' from '{UC_SCHEMA}': "
+            f"{str(exc)[:300]}") from exc
     if not value:
         raise BrokerUnavailable(f"Secret '{name}' is empty or unreadable.")
     return value
@@ -46,13 +57,14 @@ class AngelBroker:
 
     # ---------------------------------------------------------------- session
     def _login(self):
-        creds = {k: _uc_secret(k) for k in KEYS}
+        creds = {k: (_uc_secret(k) or "").strip() for k in KEYS}
+        totp_secret = re.sub(r"[^A-Z2-7=]", "", creds["top_secret"].upper())
         self.api = SmartConnect(creds["api_key"])
         last_err = None
         for attempt in range(3):
             try:
                 res = self.api.generateSession(
-                    creds["client_id"], creds["pin"], pyotp.TOTP(creds["top_secret"]).now())
+                    creds["client_id"], creds["pin"], pyotp.TOTP(totp_secret).now())
                 if res.get("status"):
                     d = res.get("data") or {}
                     jwt = str(d.get("jwtToken") or "")
@@ -68,6 +80,7 @@ class AngelBroker:
             except Exception as exc:  # noqa: BLE001 - report the last raw error
                 last_err = str(exc)
             time.sleep(2 * (attempt + 1))
+        print(f"[broker] Angel One login failed after 3 attempts: {str(last_err)[:160]}")
         raise BrokerUnavailable(f"Angel One login failed: {last_err}")
 
     def _call(self, fn, *args, **kwargs):
@@ -156,6 +169,28 @@ class AngelBroker:
         for col in ("open", "high", "low", "close", "volume"):
             df[col] = pd.to_numeric(df[col], errors="coerce")
         return df
+
+    def quotes_many(self, pairs):
+        """{display_symbol: ltp} for [(display_symbol, token), ...] via LTP calls."""
+        out = {}
+        for sym, tok in pairs or []:
+            try:
+                q = self._call(self.api.ltpData, EXCHANGE, sym, str(tok))
+                if isinstance(q, dict) and q.get("status"):
+                    ltp = float((q.get("data") or {}).get("ltp") or 0)
+                    if ltp > 0:
+                        out[sym] = ltp
+            except Exception:  # noqa: BLE001 - one bad scrip must not stop the rest
+                pass
+            time.sleep(0.25)   # stay inside Angel One's API rate limits
+        return out
+
+    def resolve_token(self, tradingsymbol):
+        """(angel_symbol, token) for a display symbol like 'ONGC' via scrip search."""
+        best = self.search_best(str(tradingsymbol))
+        if not best:
+            raise BrokerUnavailable(f"No Angel One scrip found for '{tradingsymbol}'.")
+        return str(best.get("tradingsymbol")), str(best.get("symboltoken"))
 
     # ------------------------------------------------------------- purse (funds)
     def funds(self):
@@ -357,3 +392,17 @@ class AngelBroker:
                      f"unrealised P&L {(ltp - float(held_avg)) * float(held_qty):+,.0f} \u20b9 "
                      f"({(ltp / float(held_avg) - 1) * 100:+.1f}%)")
         return "\n".join(L)
+
+
+# ---------------------------------------------------------------- singleton
+_LOCK = threading.Lock()
+_BROKER = None
+
+
+def get_broker():
+    """Process-wide logged-in AngelBroker - one SmartAPI login per app container."""
+    global _BROKER
+    with _LOCK:
+        if _BROKER is None:
+            _BROKER = AngelBroker()
+        return _BROKER
