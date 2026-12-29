@@ -1,5 +1,4 @@
 {
-  "table_name": "rpt_pharma_stocks",
   "report": {
     "query": "WITH cur AS (SELECT ds.symbol, dd.trade_date, f.open, f.high, f.low, f.close, f.volume FROM workspace.mdif_silver.fact_daily_candles f JOIN workspace.mdif_silver.dim_stock ds ON f.stock_key = ds.stock_key JOIN workspace.mdif_silver.dim_date dd ON f.date_key = dd.date_key WHERE f.is_current AND ds.sector = 'pharma'), last_day AS (SELECT symbol, MAX(trade_date) AS trade_date FROM cur GROUP BY symbol), w AS (SELECT symbol, trade_date, open, high, low, close, volume, LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close FROM cur), ver AS (SELECT ds.symbol, COUNT(*) AS versions FROM workspace.mdif_silver.fact_daily_candles f JOIN workspace.mdif_silver.dim_stock ds ON f.stock_key = ds.stock_key WHERE ds.sector = 'pharma' GROUP BY ds.symbol), j AS (SELECT w.* FROM w JOIN last_day USING (symbol, trade_date)) SELECT j.symbol, j.trade_date, j.open, j.high, j.low, j.close, j.prev_close, ROUND((j.close / j.prev_close - 1) * 100, 2) AS day_change_pct, j.volume, v.versions FROM j JOIN ver v USING (symbol) ORDER BY j.symbol",
     "write_mode": "scd2",

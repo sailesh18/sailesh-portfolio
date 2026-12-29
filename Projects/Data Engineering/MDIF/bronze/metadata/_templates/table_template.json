@@ -1,30 +1,15 @@
 {
-  "table_name": "<table>",
-  "enabled": true,
   "source": {
+    "source_type": "csv",
     "path": "<relative_or_absolute_path>.csv",
-    "format": "csv",
     "options": {
       "header": true
-    },
-    "incremental": {
-      "enabled": false,
-      "watermark_column": null
     }
   },
-  "landing": {
-    "enabled": true,
-    "write_mode": "append"
-  },
   "raw_trusted": {
-    "enabled": true,
-    "standardize_columns": true,
-    "trim_strings": true,
     "infer_schema": true,
     "primary_keys": [
       "<key>"
-    ],
-    "dedupe": false,
-    "write_mode": "scd2"
+    ]
   }
 }

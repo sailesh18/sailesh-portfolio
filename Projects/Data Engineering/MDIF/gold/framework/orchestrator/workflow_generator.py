@@ -34,8 +34,82 @@ DEFAULT_LAYER_ROOT = (
 # COMMAND ----------
 
 
+# COMMAND ----------
+
+
+def _apply_trigger(src, settings):
+    """Translate the metadata `trigger` block into Jobs API trigger fields.
+
+    Metadata shape (omit the block or leave it null for a manual job):
+
+        "trigger": {
+            "cron_expression": "0 0 6 * * ?",        # Quartz cron scheduling
+            "timezone_id": "Asia/Kolkata",
+            "paths": ["/Volumes/<catalog>/<schema>/<volume>/dir"],
+            "wait_after_last_change_seconds": 60,
+            "min_time_between_triggers_seconds": 300,
+            "paused": false
+        }
+
+    Set 'cron_expression' for scheduled runs and/or 'paths' for file-arrival
+    triggers (one trigger per path, any of them starts a run). Cron-only
+    jobs use the classic job `schedule` field; anything with paths (alone or
+    together with a cron) is emitted as a `triggers` array, because the Jobs
+    API rejects mixing the classic `schedule`/`trigger` fields with
+    `triggers`. A legacy top-level `schedule` block is still honoured for
+    pre-trigger metadata.
+    """
+    trigger = src.get("trigger")
+    if not trigger:
+        legacy = src.get("schedule")
+        if legacy:
+            settings["schedule"] = {
+                "quartz_cron_expression": legacy["quartz_cron_expression"],
+                "timezone_id": legacy.get("timezone_id", "UTC"),
+                "pause_status": "UNPAUSED",
+            }
+        return
+    pause = "PAUSED" if trigger.get("paused") else "UNPAUSED"
+    cron = str(trigger.get("cron_expression") or "").strip()
+    paths = trigger.get("paths") or []
+    if isinstance(paths, str):
+        paths = [paths]
+    paths = [str(p).strip() for p in paths if str(p).strip()]
+    if not cron and not paths:
+        raise ValueError(
+            "trigger block must define 'cron_expression' and/or non-empty 'paths'"
+        )
+    if cron and not paths:
+        settings["schedule"] = {
+            "quartz_cron_expression": cron,
+            "timezone_id": trigger.get("timezone_id", "UTC"),
+            "pause_status": pause,
+        }
+        return
+    entries = []
+    if cron:
+        entries.append({
+            "schedule": {
+                "quartz_cron_expression": cron,
+                "timezone_id": trigger.get("timezone_id", "UTC"),
+            },
+            "pause_status": pause,
+        })
+    for path in paths:
+        file_arrival = {"url": path}
+        for key in ("wait_after_last_change_seconds",
+                    "min_time_between_triggers_seconds"):
+            if trigger.get(key) is not None:
+                file_arrival[key] = int(trigger[key])
+        entries.append({"file_arrival": file_arrival, "pause_status": pause})
+    settings["triggers"] = entries
+
+
+# COMMAND ----------
+
+
 def build_job_settings(layer_root, source, src, tables, concurrency):
-    """Assemble the Jobs API 2.1 settings payload for the gold job."""
+    """Assemble the Jobs API settings payload for the gold job."""
     discover = {
         "task_key": "discover_tables",
         "environment_key": "default",
@@ -108,13 +182,7 @@ def build_job_settings(layer_root, source, src, tables, concurrency):
         "tasks": [discover, ingest, heal],
         "environments": [{"environment_key": "default", "spec": {"client": "2"}}],
     }
-    schedule = src.get("schedule")
-    if schedule:
-        settings["schedule"] = {
-            "quartz_cron_expression": schedule["quartz_cron_expression"],
-            "timezone_id": schedule.get("timezone_id", "UTC"),
-            "pause_status": "UNPAUSED",
-        }
+    _apply_trigger(src, settings)
     return settings
 # COMMAND ----------
 
@@ -128,11 +196,11 @@ def upsert_job(w, settings):
     if jobs:
         job_id = jobs[0]["job_id"]
         w.api_client.do(
-            "POST", "/api/2.1/jobs/reset",
+            "POST", "/api/2.2/jobs/reset",
             body={"job_id": job_id, "new_settings": settings},
         )
         return job_id, "updated"
-    created = w.api_client.do("POST", "/api/2.1/jobs/create", body=settings)
+    created = w.api_client.do("POST", "/api/2.2/jobs/create", body=settings)
     return created["job_id"], "created"
 # COMMAND ----------
 

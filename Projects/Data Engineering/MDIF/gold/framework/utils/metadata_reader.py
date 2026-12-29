@@ -14,8 +14,11 @@ from .logger import get_logger
 
 log = get_logger("mdif.gold.metadata")
 
-REQUIRED_SOURCE_FIELDS = {"source_name"}
-REQUIRED_TABLE_FIELDS = {"table_name", "report"}
+# Minimal-metadata principle: any field the framework can derive or that
+# has a built-in default may be OMITTED from the JSON - only values that
+# deviate are written down. Names default to their file/folder names.
+REQUIRED_SOURCE_FIELDS = set()  # everything has a default
+REQUIRED_TABLE_FIELDS = {"report"}  # table_name defaults to the file name
 
 DEFAULT_TARGETS = {"catalog": "workspace", "schema": "mdif_gold"}
 DEFAULT_AUDIT_TABLE = "workspace.mdif_audit.mdif_ingestion_audit"
@@ -66,6 +69,7 @@ def load_source(layer_root, source) -> dict:
     missing = REQUIRED_SOURCE_FIELDS - set(data)
     if missing:
         raise MetadataError(f"_source.json for '{source}' missing fields: {sorted(missing)}")
+    data.setdefault("source_name", source)  # defaults to the folder name
     if data["source_name"] != source:
         raise MetadataError(
             f"_source.json source_name '{data['source_name']}' != folder name '{source}'"
@@ -85,6 +89,7 @@ def load_table(layer_root, source, table) -> dict:
     missing = REQUIRED_TABLE_FIELDS - set(data)
     if missing:
         raise MetadataError(f"{table}.json missing fields: {sorted(missing)}")
+    data.setdefault("table_name", table)  # defaults to the file name
     if data["table_name"] != table:
         raise MetadataError(f"table_name '{data['table_name']}' != file name '{table}'")
     if not data["report"].get("query"):

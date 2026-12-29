@@ -14,8 +14,12 @@ from .logger import get_logger
 
 log = get_logger("mdif.bronze.metadata")
 
-REQUIRED_SOURCE_FIELDS = {"source_name", "source_type", "connection"}
-REQUIRED_TABLE_FIELDS = {"table_name", "source"}
+# Minimal-metadata principle: any field the framework can derive or that
+# has a built-in default may be OMITTED from the JSON - only values that
+# deviate are written down. Names default to their file/folder names;
+# blocks with all-default content can be dropped entirely.
+REQUIRED_SOURCE_FIELDS = set()  # source_name defaults to the folder name; tables declare their own source_type
+REQUIRED_TABLE_FIELDS = {"source"}  # table_name defaults to the file name
 
 DEFAULT_LANDING_VOLUME = "/Volumes/workspace/mdif_bronze/landing"
 DEFAULT_RAW_TRUSTED_VOLUME = "/Volumes/workspace/mdif_bronze/raw_trusted"
@@ -68,10 +72,12 @@ def load_source(layer_root, source) -> dict:
     missing = REQUIRED_SOURCE_FIELDS - set(data)
     if missing:
         raise MetadataError(f"_source.json for '{source}' missing fields: {sorted(missing)}")
+    data.setdefault("source_name", source)  # defaults to the folder name
     if data["source_name"] != source:
         raise MetadataError(
             f"_source.json source_name '{data['source_name']}' != folder name '{source}'"
         )
+    data.setdefault("connection", {})  # only api / path-based sources need it
 
     data["landing"] = data.get("landing") or {}
     data["landing"].setdefault("volume", DEFAULT_LANDING_VOLUME)
@@ -96,6 +102,7 @@ def load_table(layer_root, source, table) -> dict:
     missing = REQUIRED_TABLE_FIELDS - set(data)
     if missing:
         raise MetadataError(f"{table}.json missing fields: {sorted(missing)}")
+    data.setdefault("table_name", table)  # defaults to the file name
     if data["table_name"] != table:
         raise MetadataError(f"table_name '{data['table_name']}' != file name '{table}'")
     return data

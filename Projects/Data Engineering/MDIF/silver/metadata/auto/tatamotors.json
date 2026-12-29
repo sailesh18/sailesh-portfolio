@@ -1,11 +1,8 @@
 {
-  "table_name": "tatamotors",
-  "enabled": true,
   "clean": {
     "primary_keys": [
       "trade_date"
     ],
-    "dedupe": true,
     "derived_columns": {},
     "drop_columns": [],
     "dq_rules": {

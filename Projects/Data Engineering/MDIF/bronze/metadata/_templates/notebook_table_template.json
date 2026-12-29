@@ -1,29 +1,20 @@
 {
-  "table_name": "<table>",
   "source": {
-    "format": "notebook",
+    "source_type": "api",
     "notebook": {
       "path": "/Users/saileshbattlenet@gmail.com/sailesh-portfolio/Projects/Data Engineering/MDIF/bronze/custom/custom_api_template.ipynb",
-      "timeout": 0,
+      "timeout": 600,
       "parameters": {
         "base_url": "https://api.example.com",
         "symbol": "<symbol>"
       }
     }
   },
-  "landing": {
-    "enabled": true,
-    "write_mode": "append"
-  },
   "raw_trusted": {
-    "enabled": true,
-    "standardize_columns": true,
-    "trim_strings": true,
     "infer_schema": true,
     "primary_keys": [
       "<key>"
     ],
-    "dedupe": true,
-    "write_mode": "scd2"
+    "dedupe": true
   }
 }

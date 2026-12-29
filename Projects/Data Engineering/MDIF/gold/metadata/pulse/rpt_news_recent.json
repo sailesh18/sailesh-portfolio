@@ -1,5 +1,4 @@
 {
-  "table_name": "rpt_news_recent",
   "report": {
     "query": "SELECT news_key, symbol, sentiment, publisher, published_ts, title, link FROM workspace.mdif_silver.fact_news_scored WHERE is_current AND published_ts >= current_timestamp() - INTERVAL 3 DAYS ORDER BY symbol, published_ts DESC",
     "write_mode": "scd2",

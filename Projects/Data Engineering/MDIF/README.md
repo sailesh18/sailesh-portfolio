@@ -56,9 +56,21 @@ Runs a metadata-defined SQL `query` and writes the result to `workspace.mdif_gol
 
 ## Metadata model
 
-* **Source** (`<layer>/metadata/<source>/_source.json`) — source connection, layer targets (bronze: landing volume + UC schema for raw-trusted; silver/gold: catalog/schema), audit table, optional schedule, `max_concurrency`.
+**Minimal-metadata principle (Dec 29 2026):** only write down what deviates. Any field the framework can derive or that has a built-in default may be omitted from the JSON — the layer's metadata reader fills it in, and validators still check any value you do write:
+
+* `source_name` / `table_name` / `model_name` default to their file or folder names
+* all layer wiring has defaults: landing volume `/Volumes/workspace/mdif_bronze/landing`, raw-trusted targets `workspace.mdif_bronze`, bronze-from schema `workspace.mdif_bronze`, cleaned volume `/Volumes/workspace/mdif_silver/cleaned`, silver/gold targets `workspace.mdif_silver` / `workspace.mdif_gold`, audit table `workspace.mdif_audit.mdif_ingestion_audit`, `max_concurrency` 4
+* bronze `connection` is optional — only `api` / path-based sources need it (the deployed sources are all custom-notebook sources and carry none)
+* block-level defaults: bronze `landing` (enabled, append) and `raw_trusted` (enabled, standardize_columns, trim_strings, write_mode `scd2`), silver `clean` (dedupe, write_mode `append`), silver models (`source.scope: self`, `write_mode: scd2`), and `enabled: true` everywhere
+
+So the deployed metadata is exactly its business content: bronze banking `_source.json` is `{"source_name": "banking", "trigger": {...}, "max_concurrency": 1}`; silver/gold `_source.json`s are `{}` or `{"max_concurrency": n}`. Each bronze table JSON declares its own `source.source_type` — the semantic kind of the source (`api`, `csv`, …); an `api` table names its fetch `notebook` (path, timeout, parameters) next to the label. The `_templates/` folders show the minimal starting shapes.
+
+* **Source** (`<layer>/metadata/<source>/_source.json`) — source identity + config: `source_name` (defaults to the folder name; validated when present), an optional `connection` block, non-default layer targets / audit table, `max_concurrency` (default 4), and an optional **`trigger`** block that drives the job's scheduling / triggering:
+  * `"trigger": {"cron_expression": "0 0 6 * * ?", "timezone_id": "Asia/Kolkata"}` — Quartz cron schedule
+  * `"trigger": {"paths": ["/Volumes/<catalog>/<schema>/<volume>/dir/"], "wait_after_last_change_seconds": 60, "min_time_between_triggers_seconds": 300}` — **file-arrival triggers**, one per path (any arrival starts a run; paths must be a UC volume root or subpath; debounce waits for a batch to finish landing, cooldown caps run frequency)
+  * cron and paths can be combined (either fires a run); `"paused": true` parks the job; omit the block or leave it `null` for a manual job. The generator translates the block into the job's `schedule` (cron-only) or `triggers` (file arrival) settings — re-run the layer generator to apply trigger changes.
 * **Table / report** (one JSON per table or report):
-  * bronze: `source` (format + path, or format `api` with an `api` block: endpoint, symbol, symboltoken, exchange, interval, days, or format `notebook` with a `notebook` block: path, timeout, parameters), `landing` (enabled, write_mode: append = new files per load), `raw_trusted` (infer_schema, optional column_casts overrides, standardization, primary_keys, dedupe, write_mode: scd2 | merge | append | overwrite)
+  * bronze: `source` (`source_type` — the semantic kind: `csv` / `json` / `parquet` / `excel` / `delta` / `api` / `notebook` — plus a path for files, an `api` block (endpoint, symbol, symboltoken, exchange, interval, days) for the built-in connector, or a `notebook` block (path, timeout, parameters) for a custom fetch; **an `api` table with a `notebook` block is fetched by that notebook** — the label says what it is, the block says how), `landing` (enabled, write_mode: append = new files per load), `raw_trusted` (infer_schema, optional column_casts overrides, standardization, primary_keys, dedupe, write_mode: scd2 | merge | append | overwrite)
   * silver: `clean` (primary_keys, dedupe, derived_columns, drop_columns, dq_rules, write_mode: append = new parquet files per load | overwrite) — the pre-modelling cleaning spec
   * silver model object (`silver/metadata/<source>/models/<model>.json`): `model_name`, `type`, `source.scope`, `distinct_by`, `columns` ({name, expr} with `{{source}}` substitution), `keys`, `write_mode` (scd2 | merge | append | overwrite), `scd2.tracked_columns` (optional — default: every business column except keys, stamps and bookkeeping)
   * gold: `report` (query, write_mode: scd2 | overwrite | append | merge, merge_keys, scd2.tracked_columns)
@@ -78,7 +90,7 @@ mdif_<layer>_generator  (param mdif_source)
                runs every metadata-defined model object (models/*.json)
 ```
 
-The layer jobs (`mdif_<layer>_<source>`) run and can be scheduled independently. Every layer job takes two parameters: `mdif_source` (its source) and `mdif_table` — empty (default) processes **all** of the source's tables; set to a single table name to process just that one (useful for re-ingesting one table). Re-run a generator to apply `_source.json` changes (schedule, concurrency); new table JSONs are picked up by the discover task on the next run.
+The layer jobs (`mdif_<layer>_<source>`) run and can be scheduled independently. Every layer job takes two parameters: `mdif_source` (its source) and `mdif_table` — empty (default) processes **all** of the source's tables; set to a single table name to process just that one (useful for re-ingesting one table). Re-run a generator to apply `_source.json` changes (trigger / schedule, concurrency); new table JSONs are picked up by the discover task on the next run.
 
 Every generated job also takes a universal **`run_as_date`** parameter (YYYY-MM-DD, empty = normal run) — re-run the pipeline **as of a past date**. The generator bakes it into every task (`--run-as-date {{job.parameters.run_as_date}}`), the runners validate the format and stamp it on every audit row, and it reaches custom notebooks as `_mdif_run_as_date` so a fetch can anchor at that day instead of now — a re-fetch of an unchanged past record SCD2-merges as a no-op.
 
@@ -86,7 +98,7 @@ Every generated job also takes a universal **`run_as_date`** parameter (YYYY-MM-
 
 ## Current deployment — live market data
 
-The framework is deployed on live NSE market data: 17 stocks across 8 sector sources (a bronze / silver / gold job per sector) plus market, news and fundamentals factor sources, feeding gold reports (`rpt_market_pulse`, `rpt_news_recent`) and an AI daily brief (job `mdif_gold_ai_brief`, 09:00 IST — a serving-endpoint LLM reads the gold tables and writes a markdown brief into `workspace.mdif_gold.market_brief`). Bronze jobs are scheduled through the morning; silver and gold run manually ahead of the brief.
+The framework is deployed on live NSE market data: 17 stocks across 8 sector sources (a bronze / silver / gold job per sector) plus market, news and fundamentals factor sources, feeding gold reports (`rpt_market_pulse`, `rpt_news_recent`) and an AI daily brief (job `mdif_gold_ai_brief`, 09:00 IST — a serving-endpoint LLM reads the gold tables and writes a markdown brief into `workspace.mdif_gold.market_brief`). Bronze jobs are scheduled through the morning (cron triggers in each source's `_source.json`); silver and gold run manually ahead of the brief (`"trigger": null`). All deployed metadata follows the minimal-metadata principle above — every default-valued field is omitted and filled in by the framework.
 
 Every step of every run appends a row to `workspace.mdif_audit.mdif_ingestion_audit` — the saved query **MDIF Run Summary** shows the last 24h of it, the one-glance view of what every run did.
 

@@ -1,10 +1,6 @@
 {
-  "model_name": "fact_news_scored",
   "type": "fact",
   "description": "One row per news article with AI sentiment classification of the headline.",
-  "source": {
-    "scope": "self"
-  },
   "distinct_by": [],
   "columns": [
     {
@@ -42,6 +38,5 @@
   ],
   "keys": [
     "news_key"
-  ],
-  "write_mode": "scd2"
+  ]
 }

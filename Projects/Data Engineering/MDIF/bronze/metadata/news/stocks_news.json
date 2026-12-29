@@ -1,22 +1,13 @@
 {
-  "table_name": "stocks_news",
-  "enabled": true,
   "source": {
-    "format": "notebook",
+    "source_type": "api",
     "notebook": {
       "path": "/Users/saileshbattlenet@gmail.com/sailesh-portfolio/Projects/Data Engineering/MDIF/bronze/custom/news_rss",
       "timeout": 900,
       "parameters": {}
     }
   },
-  "landing": {
-    "enabled": true,
-    "write_mode": "append"
-  },
   "raw_trusted": {
-    "enabled": true,
-    "standardize_columns": true,
-    "trim_strings": true,
     "infer_schema": true,
     "primary_keys": [
       "news_key"

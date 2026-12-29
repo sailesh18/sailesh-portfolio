@@ -1,6 +1,4 @@
 {
-  "table_name": "<report_name>",
-  "enabled": true,
   "report": {
     "query": "SELECT ... FROM workspace.mdif_silver.<model>",
     "write_mode": "scd2",

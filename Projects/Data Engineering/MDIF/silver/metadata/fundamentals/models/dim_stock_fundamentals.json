@@ -1,10 +1,6 @@
 {
-  "model_name": "dim_stock_fundamentals",
   "type": "dimension",
   "description": "One row per stock with the latest Yahoo fundamentals snapshot; SCD2 versions every metric change.",
-  "source": {
-    "scope": "self"
-  },
   "distinct_by": [],
   "columns": [
     {
@@ -94,6 +90,5 @@
   ],
   "keys": [
     "symbol"
-  ],
-  "write_mode": "scd2"
+  ]
 }

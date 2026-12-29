@@ -1,10 +1,6 @@
 {
-  "model_name": "dim_stock",
   "type": "dimension",
   "description": "One row per stock with its sector.",
-  "source": {
-    "scope": "self"
-  },
   "distinct_by": [
     "symbol"
   ],
@@ -24,6 +20,5 @@
   ],
   "keys": [
     "stock_key"
-  ],
-  "write_mode": "scd2"
+  ]
 }

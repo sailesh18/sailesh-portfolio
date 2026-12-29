@@ -44,10 +44,15 @@ log = get_logger("mdif.bronze.landing")
 
 def _read_source(spark, src, tbl, run_as_date=""):
     spec = tbl["source"]
-    fmt = (spec.get("format") or src["source_type"]).lower()
+    # source kind: declared on the table (source_type | legacy format key),
+    # falling back to a source-level default
+    fmt = str(spec.get("source_type") or spec.get("format") or src.get("source_type") or "").lower()
     opts = {**(src["connection"].get("options") or {}), **(spec.get("options") or {})}
 
-    if fmt in ("notebook", "custom"):
+    # a notebook block routes to the custom-notebook fetch whatever the
+    # source_type label says (semantic "api" sources implemented by a
+    # custom fetch notebook)
+    if "notebook" in spec or fmt in ("notebook", "custom"):
         return _read_custom_notebook(spark, src, tbl, run_as_date)
 
     if fmt == "api":

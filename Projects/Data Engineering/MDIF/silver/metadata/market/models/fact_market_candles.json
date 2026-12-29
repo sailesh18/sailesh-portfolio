@@ -1,10 +1,6 @@
 {
-  "model_name": "fact_market_candles",
   "type": "fact",
   "description": "One row per market series (NIFTY, SENSEX, Bank Nifty, USD/INR, crude, gold, India VIX) per trading day.",
-  "source": {
-    "scope": "self"
-  },
   "distinct_by": [],
   "columns": [
     {
@@ -43,6 +39,5 @@
   "keys": [
     "symbol",
     "trade_date"
-  ],
-  "write_mode": "scd2"
+  ]
 }

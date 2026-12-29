@@ -1,11 +1,8 @@
 {
-  "table_name": "stock_fundamentals",
-  "enabled": true,
   "clean": {
     "primary_keys": [
       "symbol"
     ],
-    "dedupe": true,
     "derived_columns": {},
     "drop_columns": [],
     "dq_rules": {
