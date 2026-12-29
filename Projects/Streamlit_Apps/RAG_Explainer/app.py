@@ -33,7 +33,7 @@ SAMPLE = (ROOT / "sample_text.txt").read_text(encoding="utf-8")
 SUGGESTIONS = ["Why repeat text between pieces?", "What is BM25?", "How does RRF merge rankings?", "What is HNSW?"]
 DEFAULTS = {"src": "Sample text", "chunk_method": "fixed", "chunk_size": 400, "overlap": 80,
             "sent_overlap": 1, "break_pct": 20, "backend": "qwen3-embedding",
-            "mode": "Keyword (BM25)", "top_k": 3, "rrf_k": 60, "query": "",
+            "mode": "Keyword (BM25)", "top_k": 3, "rrf_k": 60,
             "chat_model": "llama-3-3-70b", "chat_custom": "", "ctx_k": 6, "grounded": False}
 CHUNK_SHORT = {"fixed": "Fixed", "sentence": "Sent", "paragraph": "Para", "recursive": "Recur", "semantic": "Sem"}
 PILL_MODE = {"Keyword": "BM25", "Semantic": "Cosine", "Hybrid": "RRF"}
@@ -216,7 +216,7 @@ def overlap_len(i: int) -> int:
 
 views.pipeline(len(text), len(chunks), semantic.matrix.shape[1], semantic.backend_name, mode, top_k)
 
-tab1, tab2, tab3, tab_chat, tab4 = st.tabs(["Chunks", "Embeddings", "Ask & Retrieve", "Chat", "The Math"])
+tab_chat, tab1, tab2, tab4 = st.tabs(["Chat", "Chunks", "Embeddings", "The Math"])
 
 # ------------------------------------------------------------------ tab 1
 with tab1:
@@ -231,36 +231,9 @@ with tab2:
                "and every row.")
     views.embeddings_view(semantic.matrix, texts, semantic.backend_name)
 
-# ------------------------------------------------------------------ tab 3
-with tab3:
-    query = st.text_input("Ask a question", key="query", placeholder="e.g. Why do we need overlap between chunks?")
-    if src == "Sample text":
-        cols = st.columns(len(SUGGESTIONS))
-        for col, s in zip(cols, SUGGESTIONS):
-            col.button(s, key=f"sg_{s}", use_container_width=True, on_click=st.session_state.update, kwargs={"query": s})
+# (retrieval explanation now lives inside Chat: every answer carries a "How retrieval happened" toggle)
 
-    if not query:
-        views.ask_prompt()
-    else:
-        q_tokens = keyword.query_tokens(query)
-        res = hybrid.search(query)  # runs keyword + semantic + fusion; we pick what to show
-        kw, sem, rrf = res["kw_scores"], res["sem_scores"], res["rrf"]
-
-        family = mode.split()[0]
-        main = {"Keyword": kw, "Semantic": sem, "Hybrid": rrf}[family]
-        label = {"Keyword": "BM25 score", "Semantic": "Cosine", "Hybrid": "RRF score"}[family]
-        order = np.argsort(-main)[:top_k]
-
-        views.results_view(
-            mode=mode, label=label, query_tokens=q_tokens, order=order,
-            texts_html=[highlight_html(texts[int(i)], q_tokens) for i in order],
-            main=main, kw=kw, sem=sem, rrf=rrf,
-            kw_rank=res["kw_rank"], sem_rank=res["sem_rank"], rrf_rank=ranks_from_scores(rrf),
-            rrf_k=rrf_k, kw_part=res["kw_part"], sem_part=res["sem_part"],
-            n_chunks=len(chunks), previews=[t[:90] + "..." for t in texts],
-        )
-
-# ------------------------------------------------------------------ tab 4: chat with the document
+# ------------------------------------------------------------------ chat (the main tab)
 with tab_chat:
 
     @st.cache_resource(show_spinner=False)
@@ -268,13 +241,57 @@ with tab_chat:
         return ChatClient(model_key)
 
     history = st.session_state.setdefault("chat_history", [])
-    for turn in history:
+
+    if not history:          # empty state: animated prompt + one-tap suggestions (sample document only)
+        views.ask_prompt()
+        if src == "Sample text":
+            cols = st.columns(len(SUGGESTIONS))
+            for col, s in zip(cols, SUGGESTIONS):
+                col.button(s, key=f"sg_{s}", use_container_width=True,
+                           on_click=st.session_state.update, kwargs={"pending_prompt": s})
+
+    for ti, turn in enumerate(history):
         with st.chat_message(turn["role"]):
             st.markdown(turn["content"])
             if turn.get("ctx"):
                 views.chat_context(turn["ctx"], turn["model_label"])
+                # "How retrieval happened": one smooth, zero-rerun animated component under the answer
+                _q = turn.get("q", "")
+                if not _q:
+                    st.caption("This reply predates the retrieval explainer — ask again to see the full breakdown.")
+                else:
+                    _key = (_q,) + tuple(str(st.session_state.get(k, DEFAULTS[k])) for k in sorted(DEFAULTS))
+                    _cache = st.session_state.setdefault("retr_cache", {})
+                    if _key not in _cache:          # computed once per (question, settings) — reruns stay instant
+                        _res = hybrid.search(_q)
+                        _order = np.argsort(-_res["rrf"])[:ctx_k]     # the same chunks that were pasted into the prompt
+                        _tok = keyword.query_tokens(_q)
+                        _hit = _res["kw_scores"] > 0
+                        _cache[_key] = {
+                            "order": _order, "tok": _tok,
+                            "kw": _res["kw_scores"], "sem": _res["sem_scores"], "rrf": _res["rrf"],
+                            "kw_rank": _res["kw_rank"], "sem_rank": _res["sem_rank"],
+                            "kw_part": _res["kw_part"], "sem_part": _res["sem_part"],
+                            "kw_top": int(np.argmin(np.where(_hit, _res["kw_rank"], np.inf))) if _hit.any() else None,
+                            "sem_top": int(np.argmin(_res["sem_rank"])),
+                            "texts_html": [highlight_html(texts[int(i)], _tok) for i in _order],
+                            "previews": [t[:90] + "..." for t in texts],
+                        }
+                    _d = _cache[_key]
+                    views.retrieval_reveal(
+                        ti=ti, query=_q, ctx_k=ctx_k, kw_top=_d["kw_top"], sem_top=_d["sem_top"],
+                        fused_top=int(_d["order"][0]),
+                        mode="Hybrid (RRF)", label="RRF score", query_tokens=_d["tok"], order=_d["order"],
+                        texts_html=_d["texts_html"], main=_d["rrf"], kw=_d["kw"], sem=_d["sem"], rrf=_d["rrf"],
+                        kw_rank=_d["kw_rank"], sem_rank=_d["sem_rank"], rrf_rank=ranks_from_scores(_d["rrf"]),
+                        rrf_k=rrf_k, kw_part=_d["kw_part"], sem_part=_d["sem_part"], n_chunks=len(chunks),
+                        previews=_d["previews"],
+                    )
 
-    if prompt := st.chat_input("Chat about the document (or anything)..."):
+    prompt = st.chat_input("Chat about the document (or anything)...")
+    if st.session_state.get("pending_prompt"):               # a suggestion chip was clicked
+        prompt = st.session_state.pop("pending_prompt")
+    if prompt:
         with st.chat_message("user"):
             st.markdown(prompt)
 
@@ -323,40 +340,44 @@ with tab_chat:
                     box.markdown(answer or "*(the model returned an empty answer — try again or pick another chat model)*")
             if answer:
                 history.append({"role": "user", "content": prompt})
-                history.append({"role": "assistant", "content": answer, "ctx": entries, "model_label": client.name})
+                history.append({"role": "assistant", "content": answer, "q": prompt, "ctx": entries, "model_label": client.name})
                 st.rerun()
         except requests.HTTPError as e:
             code = getattr(e.response, "status_code", "?")
             if str(code) == "403":
                 st.error("The app identity cannot call this model service. Serve your own chat model in Unity Gateway "
-                         "(like the embedding model) and grant 'app-351qmn rag-explainer' EXECUTE on it, then put its full "
-                         "name under 'Custom model service' in the sidebar Chat group.")
+                         "(like the embedding model) and grant the app's service principal (app-… rag-explainer) "
+                         "EXECUTE on it, then put its full name under 'Custom model service' in the sidebar Chat group.")
             else:
                 st.error(f"Chat request failed (HTTP {code}): {e}")
         except Exception as e:
             st.error(f"Chat failed: {e}")
 
-# ------------------------------------------------------------------ tab 5
+# ------------------------------------------------------------------ the math behind the latest answer
 with tab4:
-    if not query:
-        st.caption("Ask a question in the Ask & Retrieve tab, then come back to see exactly how every score was computed.")
+    _last_q = next((t["content"] for t in reversed(st.session_state.get("chat_history", [])) if t["role"] == "user"), "")
+    if not _last_q:
+        st.caption("Chat with the document first, then come back to see exactly how every score in that retrieval was computed.")
         views.ask_prompt()
     else:
-        st.caption("The real numbers behind the scores for the chunks below. Pick a chunk; drag k1, b or k to see the formula react.")
-        cand = [int(i) for i in order]                       # the retrieved chunks first, then the best by RRF
-        for i in np.argsort(-rrf):
+        st.caption("The real numbers behind the answer to the latest chat question. Pick a chunk; drag k1, b or k to see the formula react.")
+        _res = hybrid.search(_last_q)
+        _kw, _rrf = _res["kw_scores"], _res["rrf"]
+        _order = np.argsort(-_rrf)[:ctx_k]
+        cand = [int(i) for i in _order]                       # the chunks that fed the answer first, then the best by RRF
+        for i in np.argsort(-_rrf):
             if len(cand) >= 12:
                 break
             if int(i) not in cand:
                 cand.append(int(i))
         math_data = {
             "N": int(keyword.N), "avgdl": float(keyword.avgdl), "k1": float(keyword.k1), "b": float(keyword.b),
-            "query": query, "rrf_k": int(rrf_k), "backend": semantic.backend_name, "dims": int(semantic.matrix.shape[1]),
+            "query": _last_q, "rrf_k": int(rrf_k), "backend": semantic.backend_name, "dims": int(semantic.matrix.shape[1]),
             "c": [{
                 "id": i, "preview": texts[i][:160] + ("..." if len(texts[i]) > 160 else ""),
-                "bm25": keyword.explain(query, i), "cos": semantic.explain(query, i),
-                "kw_rank": int(res["kw_rank"][i]) if kw[i] > 0 else None,
-                "sem_rank": int(res["sem_rank"][i]), "rrf": float(rrf[i]),
+                "bm25": keyword.explain(_last_q, i), "cos": semantic.explain(_last_q, i),
+                "kw_rank": int(_res["kw_rank"][i]) if _kw[i] > 0 else None,
+                "sem_rank": int(_res["sem_rank"][i]), "rrf": float(_rrf[i]),
             } for i in cand],
         }
         views.math_view(math_data)

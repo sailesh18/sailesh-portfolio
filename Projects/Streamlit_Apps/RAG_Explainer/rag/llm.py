@@ -10,10 +10,10 @@ import requests
 from databricks.sdk import WorkspaceClient
 
 CHAT_MODELS = {
-    "llama-3-3-70b": {"service": "system.ai.meta-llama-3-3-70b-instruct", "label": "Llama 3.3 70B", "short": "Llama"},
-    "qwen3-next-80b": {"service": "system.ai.qwen3-next-80b-a3b-instruct", "label": "Qwen3 Next 80B", "short": "Qwen"},
-    "gpt-oss-120b": {"service": "system.ai.gpt-oss-120b", "label": "GPT-OSS 120B", "short": "GPT"},
-    "gemma-3-12b": {"service": "system.ai.gemma-3-12b", "label": "Gemma 3 12B", "short": "Gemma"},
+    "llama-3-3-70b": {"service": "workspace.default.databricks-llama-3-3-70b-instruct", "label": "Llama 3.3 70B", "short": "Llama"},
+    "qwen3-next-80b": {"service": "workspace.default.databricks-qwen3-next-80b-a3b-instruct", "label": "Qwen3 Next 80B", "short": "Qwen"},
+    "gpt-oss-120b": {"service": "workspace.default.databricks-gpt-oss-120b", "label": "GPT-OSS 120B", "short": "GPT"},
+    "gemma-3-12b": {"service": "workspace.default.databricks-gemma-3-12b", "label": "Gemma 3 12B", "short": "Gemma"},
 }
 
 
