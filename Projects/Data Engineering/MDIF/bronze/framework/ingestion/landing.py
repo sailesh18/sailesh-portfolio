@@ -32,6 +32,7 @@ load always wins for the same key.
 """
 
 # COMMAND ----------
+
 from pyspark.sql import functions as F
 
 from ..utils.logger import get_logger
@@ -39,6 +40,7 @@ from ..utils.metadata_reader import landing_path, raw_trusted_path, source_data_
 from ..utils.writer import delta_path_exists
 
 log = get_logger("mdif.bronze.landing")
+
 # COMMAND ----------
 
 
@@ -67,6 +69,7 @@ def _read_source(spark, src, tbl, run_as_date=""):
 
     path = source_data_path(src, tbl)
     return spark.read.format(fmt).options(**opts).load(path)
+
 # COMMAND ----------
 
 
@@ -105,6 +108,7 @@ def _read_custom_notebook(spark, src, tbl, run_as_date=""):
     df = spark.read.format("csv").option("header", True).load(out_path)
     log.info(f"custom notebook returned {df.count()} raw rows from {out_path}")
     return df
+
 # COMMAND ----------
 
 
@@ -118,6 +122,7 @@ def _cleanup_notebook_tmp(spark, src, tbl):
         if e.name.startswith(prefix):
             dbutils.fs.rm(e.path, True)
             log.info(f"removed temp folder {e.path}")
+
 # COMMAND ----------
 
 
@@ -126,21 +131,51 @@ def _read_excel(spark, src, tbl, opts):
 
     Prefers pandas+openpyxl (full fidelity); falls back to the stdlib
     xlsx_reader so serverless (no openpyxl) still ingests simple sheets.
+
+    Options (all optional — empty/absent = normal default):
+      sheet        zero-based sheet index (default 0)
+      header       legacy "true"/"false" switch (default true)
+      header_row   zero-based row that holds the column names (default 0)
+      data_row     zero-based first data row; rows between the header and
+                   it are skipped (default: right after header_row)
     """
     import pandas as pd  # available on serverless compute
 
     path = source_data_path(src, tbl)
     sheet = opts.get("sheet", 0)
-    header = str(opts.get("header", "true")).lower() != "false"
+
+    def _num(key):
+        v = opts.get(key)
+        if v is None or str(v).strip() == "":
+            return None
+        return int(v)
+
+    header_row = _num("header_row")
+    data_row = _num("data_row")
+    if header_row is None:
+        legacy = str(opts.get("header", "true")).lower() != "false"
+        header_row = 0 if legacy else None
+
     try:
-        pdf = pd.read_excel(path, sheet_name=sheet, header=0 if header else None,
-                            engine="openpyxl")
+        if header_row is None:
+            pdf = pd.read_excel(path, sheet_name=sheet, header=None,
+                                engine="openpyxl")
+        elif data_row is not None and data_row > header_row + 1:
+            # skip the filler rows between the header and the first data row
+            pdf = pd.read_excel(path, sheet_name=sheet, header=header_row,
+                                skiprows=list(range(header_row + 1, data_row)),
+                                engine="openpyxl")
+        else:
+            pdf = pd.read_excel(path, sheet_name=sheet, header=header_row,
+                                engine="openpyxl")
     except ImportError:
         log.info("openpyxl unavailable - using stdlib xlsx_reader")
         from ..utils.xlsx_reader import read_xlsx
-        pdf = read_xlsx(path, sheet=sheet, header=header)
-    log.info(f"excel read {path}: {len(pdf)} rows")
+        pdf = read_xlsx(path, sheet=sheet, header=header_row is not None)
+    log.info(f"excel read {path}: {len(pdf)} rows "
+             f"(sheet={sheet}, header_row={header_row}, data_row={data_row})")
     return spark.createDataFrame(pdf)
+
 # COMMAND ----------
 
 
@@ -163,6 +198,7 @@ def _apply_incremental(spark, src, tbl, df):
         return df
     log.info(f"incremental landing: {column} > {last}")
     return df.filter(F.col(column).cast("timestamp") > F.lit(last))
+
 # COMMAND ----------
 
 
