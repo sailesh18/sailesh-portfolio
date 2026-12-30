@@ -1,0 +1,7 @@
+# MDIF Console — Databricks App (Streamlit)
+# NOTE: no env overrides — the Apps runtime injects DATABRICKS_HOST / client credentials
+# (oauth-m2m) automatically. Overriding DATABRICKS_HOST here breaks WorkspaceClient().
+command:
+- streamlit
+- run
+- app.py
